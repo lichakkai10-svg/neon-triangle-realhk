@@ -1,0 +1,37 @@
+NEON TRIANGLE (霓虹三角) - ASSET & ATTRIBUTION CREDITS
+======================================================
+
+1. 3D Models & Blender 4.0 SubD Hero GLB Assets
+   - Hero Vehicles & Protagonists (nightwolf_r34.glb, red_crown_taxi.glb, police_cruiser.glb,
+     protagonist_kit.glb, protagonist_fai.glb, protagonist_wentao.glb) are original 1:1 scale
+     Subdivision-Surface sculpted GLB models built in Blender 4.0 specifically for Neon Triangle.
+   - Supporting vehicles (Red Beast Minibus, Black Box MPV, SWAT Armored Van, Double-Decker Bus,
+     Macau Shuttle, Dai-Fei Speedboat, Modified Scooter, Cargo Van, HK Tram, Star Ferry) and
+     urban landmarks across HK, Macau, and Taiwan are original procedural PBR Three.js models.
+
+2. Photorealistic PBR Texture Suites & Signage
+   - public/textures/ contains 6 bespoke 1024x1024 4-map PBR texture suites (Albedo, Sobel Normal,
+     Roughness/Wet Puddle, and Window Emissive) for HK Wet Asphalt, Central Glass Curtain Wall,
+     Mong Kok Tong Lau, Macau Calcada Cobblestone, Cotai Luxury Gold, and Taiwan Ceramic Tiles.
+   - Bilingual Hong Kong, Portuguese-Chinese Macau, and Taiwan road/neon signage are generated
+     procedurally via HTML5 Canvas.
+
+3. Audio & Radio
+   - All engine tones, rain/typhoon ambience, sirens, weapon impacts, and 7-channel
+     parody radio synths are synthesized in real time via Web Audio API.
+
+4. External GLB Overrides (Optional)
+   - Place optional CC0 .glb models into public/models/ and register them in
+     public/models/manifest.json. Loaded external assets are automatically logged
+     at runtime by AssetRegistry.
+
+5. Official Hong Kong Geospatial Open Data (1:1 Real Hong Kong Map)
+   - Road Centerline Network (36,171+ real Hong Kong roads, flyovers, bridges & tunnels):
+     Provided by the Transport Department, Government of the Hong Kong Special Administrative
+     Region via DATA.GOV.HK (Road Network v2 / RdNet_IRNP, EPSG:2326 HK1980 Grid).
+   - 3D Building Footprints, Roof Heights & Bilingual Building Names:
+     Provided by the Lands Department, Government of the Hong Kong Special Administrative
+     Region via the Common Spatial Data Infrastructure (CSDI Portal, csdi:Building).
+   - Data is dynamically streamed in 500m x 500m spatial binary chunks (public/hk-grid/)
+     under HKSAR Government Open Data Terms and Conditions.
+

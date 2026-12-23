@@ -1,0 +1,1459 @@
+import * as THREE from 'three';
+import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import type {
+  CameraMode,
+  InteractiveZone,
+  ProtagonistId,
+  QualityPreset,
+  SaveData,
+  WeatherMode,
+} from './types';
+import { ECONOMY_COSTS, QUALITY_SETTINGS, SCALE } from './GameConfig';
+import { SaveSystem } from './SaveSystem';
+import { PBRTextureFactory } from '../assets/PBRTextureFactory';
+import { AssetRegistry } from '../assets/AssetRegistry';
+import { WeatherSystem } from '../world/WeatherSystem';
+import { InteriorSystem } from '../world/InteriorSystem';
+import { AudioSystem } from '../audio/AudioSystem';
+import { CollisionWorld } from '../physics/CollisionWorld';
+import { CameraController } from '../camera/CameraController';
+import { InputManager } from '../input/InputManager';
+import { RegionManager } from '../regions/RegionManager';
+import { HKMacauRegion } from '../regions/hkMacau/HKMacauRegion';
+import { TaiwanRegion } from '../regions/taiwan/TaiwanRegion';
+import {
+  buildProtagonistMesh,
+  ProtagonistSystem,
+  type ProtagonistVisual,
+} from '../characters/ProtagonistSystem';
+import { VehicleManager, type VehicleInstance } from '../vehicles/VehicleManager';
+import { getMarineRadarDetectionRadius } from '../physics/VehiclePhysics';
+import { CombatSystem, WEAPON_SPECS } from '../combat/CombatSystem';
+import { PedestrianSystem } from '../ai/PedestrianSystem';
+import { WantedSystem } from '../systems/WantedSystem';
+import { EconomySystem } from '../systems/EconomySystem';
+import { MTRSystem } from '../systems/MTRSystem';
+import { PhoneSystem } from '../systems/PhoneSystem';
+import { MissionEngine } from '../systems/MissionEngine';
+import { HUDManager } from '../ui/HUDManager';
+
+/**
+ * Main Neon Triangle 3D Open-World Game Engine.
+ * Orchestrates Three.js r186 ACESFilmic renderer, dual isolated HK-Macau & Taiwan regions,
+ * 3 switchable protagonists, 11 land/marine vehicles + slow-stealth tram/ferry,
+ * combat, 0-100 wanted/CCTV/dashcam heat, multi-currency economy, and 8-slot missions.
+ */
+export class GameEngine {
+  private canvas: HTMLCanvasElement;
+  private renderer: THREE.WebGLRenderer;
+  private scene: THREE.Scene;
+  private textures: PBRTextureFactory;
+  private assets: AssetRegistry;
+  private collisions: CollisionWorld;
+  private regions: RegionManager;
+  private weather: WeatherSystem;
+  private interiors: InteriorSystem;
+  private audio: AudioSystem;
+  private cameraCtrl: CameraController;
+  private input: InputManager;
+  private vehicles: VehicleManager;
+  private peds: PedestrianSystem;
+  private combat: CombatSystem;
+  private wanted: WantedSystem;
+  private economy: EconomySystem;
+  private mtr: MTRSystem;
+  private phone: PhoneSystem;
+  private missions: MissionEngine;
+  private protagonists: ProtagonistSystem;
+  private hud: HUDManager;
+
+  private saveState: SaveData;
+  private protagVisuals: Record<ProtagonistId, ProtagonistVisual>;
+  private activeVehicle: VehicleInstance | null = null;
+  private ridingStealthTransit: 'tram' | 'ferry' | null = null;
+  private hoodCamera = false;
+  private inMenu = true;
+  private walkPhase = 0;
+  private elapsed = 0;
+  private lastTime = 0;
+  private autosaveTimer = 0;
+  private rafId = 0;
+  private nearestZone: InteractiveZone | null = null;
+  private activeFightClub = false;
+  private composer: EffectComposer | null = null;
+  private bloomPass: UnrealBloomPass | null = null;
+  private lastSceneDrawCalls = 0;
+
+  constructor(canvas: HTMLCanvasElement) {
+    this.canvas = canvas;
+    this.saveState = SaveSystem.load();
+
+    // 1. Initialize Three.js r186 WebGLRenderer
+    this.renderer = new THREE.WebGLRenderer({
+      canvas,
+      antialias: true,
+      powerPreference: 'high-performance',
+    });
+    this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    this.renderer.toneMappingExposure = 1.18;
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
+    this.renderer.shadowMap.enabled = true;
+    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.applyRendererSize();
+
+    this.scene = new THREE.Scene();
+    this.textures = new PBRTextureFactory();
+    this.assets = new AssetRegistry();
+    void this.assets.init();
+
+    // 2. Build rich Hong Kong rainy-night PMREM environment map for clearcoat car & wet road reflections
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const envScene = new THREE.Scene();
+    envScene.background = new THREE.Color('#182232');
+    const addStrip = (x: number, y: number, z: number, sx: number, sy: number, sz: number, col: string) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), new THREE.MeshBasicMaterial({ color: col }));
+      m.position.set(x, y, z);
+      envScene.add(m);
+    };
+    addStrip(0, 14, 0, 26, 2, 26, '#ffe0a6'); // Overhead warm sodium glow
+    addStrip(18, 3, 4, 2, 12, 18, '#26e4ff'); // Cool cyan neon reflections
+    addStrip(-18, 4, -4, 2, 10, 18, '#ff3b6b'); // Crimson HK neon reflections
+    addStrip(0, 5, 18, 22, 6, 2, '#ffd066'); // Golden Macau/Central tower shimmer
+    this.scene.environment = pmrem.fromScene(envScene, 0.04).texture;
+    pmrem.dispose();
+
+    // 3. Instantiate Core Subsystems
+    this.collisions = new CollisionWorld();
+    this.regions = new RegionManager(this.scene, this.collisions);
+    this.regions.register('hk-macau', () => new HKMacauRegion(this.textures));
+    this.regions.register('taiwan', () => new TaiwanRegion(this.textures));
+
+    this.weather = new WeatherSystem(this.scene, this.textures, this.saveState.quality);
+    this.weather.setTimeOfDay(this.saveState.timeOfDay, this.saveState.quality);
+    this.weather.setWeather(this.saveState.weather, this.saveState.quality);
+
+    this.interiors = new InteriorSystem(this.scene);
+    this.audio = new AudioSystem();
+    this.cameraCtrl = new CameraController(window.innerWidth / Math.max(1, window.innerHeight));
+    this.input = new InputManager(canvas);
+    this.input.setTouchOverride(this.saveState.touchEnabledOverride);
+
+    // 3b. HDR Post-Processing Composer (UnrealBloomPass for cinematic neon, R34 taillights & wet glints)
+    this.composer = new EffectComposer(this.renderer);
+    const renderPass = new RenderPass(this.scene, this.cameraCtrl.camera);
+    const origRenderPass = renderPass.render.bind(renderPass);
+    renderPass.render = (renderer, writeBuffer, readBuffer, deltaTime, maskActive) => {
+      origRenderPass(renderer, writeBuffer, readBuffer, deltaTime, maskActive);
+      this.lastSceneDrawCalls = renderer.info.render.calls;
+    };
+    this.composer.addPass(renderPass);
+    this.bloomPass = new UnrealBloomPass(
+      new THREE.Vector2(window.innerWidth, window.innerHeight),
+      0.42,
+      0.55,
+      0.88
+    );
+    this.composer.addPass(this.bloomPass);
+    this.composer.addPass(new OutputPass());
+    this.applyRendererSize();
+
+    const contactShadowMat = this.textures.createContactShadowMaterial();
+    this.vehicles = new VehicleManager(this.scene, this.assets, contactShadowMat);
+    this.peds = new PedestrianSystem(this.scene);
+    this.combat = new CombatSystem(this.scene);
+    this.wanted = new WantedSystem();
+    this.economy = new EconomySystem(this.saveState.wallet);
+    this.mtr = new MTRSystem();
+    this.phone = new PhoneSystem();
+    this.missions = new MissionEngine(this.saveState.completedMissions);
+    this.protagonists = new ProtagonistSystem(
+      this.saveState.protagonists,
+      this.saveState.activeProtagonist
+    );
+
+    // 4. Create 3 Protagonist 1:1 1.8m Visuals + attach Blender SubD .glb models & grounded contact shadows
+    this.protagVisuals = {
+      kit: buildProtagonistMesh('kit'),
+      fai: buildProtagonistMesh('fai'),
+      wentao: buildProtagonistMesh('wentao'),
+    };
+    const charShadowGeo = new THREE.PlaneGeometry(1.15, 1.15).rotateX(-Math.PI / 2);
+    for (const [id, v] of Object.entries(this.protagVisuals) as Array<[ProtagonistId, ProtagonistVisual]>) {
+      const cShadow = new THREE.Mesh(charShadowGeo, contactShadowMat);
+      cShadow.position.set(0, 0.04, 0);
+      cShadow.userData.keepWithGLB = true;
+      v.maskMesh.userData.keepWithGLB = true;
+      v.root.add(cShadow);
+      this.assets.attachGLBTo(`protagonist_${id}`, v.root);
+      v.root.visible = false;
+      this.scene.add(v.root);
+    }
+
+    // 5. Boot default HK-Macau region so the Cinematic 3D Main Menu renders live Victoria Harbour!
+    this.loadRegionForProtagonist(this.protagonists.getActive());
+
+    // 6. Wire HUD & Callbacks
+    this.hud = new HUDManager(
+      this.input,
+      {
+        onStartFreeRoam: () => this.beginPlay(false, false),
+        onStartPrologue: () => this.beginPlay(true, false),
+        onContinueSave: () => this.beginPlay(false, true),
+        onSwitchProtagonist: (id) => this.handleSwitchProtagonist(id),
+        onCycleProtagonist: () => {
+          const order: ProtagonistId[] = ['kit', 'fai', 'wentao'];
+          const idx = order.indexOf(this.protagonists.getActiveId());
+          this.handleSwitchProtagonist(order[(idx + 1) % order.length]);
+        },
+        onInteractClick: () => this.handleInteract(),
+        onOpenSettings: () => this.openSettings(),
+        onCloseModal: () => {},
+        onSelectMTRStation: (id) => this.travelMTR(id),
+        onMTRTunnelEscape: () => this.escapeViaMTRTunnel(),
+        onInteriorAction: (act) => this.handleInteriorAction(act),
+        onHeartbeatAttempt: (c) => this.handleHeartbeatResult(c),
+        onBorderChoice: (m) => this.handleBorderCrossing(m),
+        onMoneyChangerTrade: () => this.handleMoneyChangerTrade(),
+        onCasinoBet: (side) => this.handleCasinoBet(side),
+        onStartFightClub: () => this.startColoaneFightClub(),
+        onSetQuality: (q) => this.setQuality(q),
+        onSetWeather: (w) => this.setWeather(w),
+        onSetTimeOfDay: (h) => {
+          this.saveState.timeOfDay = h;
+          this.weather.setTimeOfDay(h, this.saveState.quality);
+        },
+        onToggleTouchHUD: (val) => {
+          this.saveState.touchEnabledOverride = val;
+          this.input.setTouchOverride(val);
+          this.hud.syncTouchVisibility();
+        },
+        onToggleMute: () => this.audio.setMuted(true),
+        onResetSave: () => {
+          SaveSystem.clear();
+          window.location.reload();
+        },
+        onAcceptCall: () => this.handlePhoneCall(true),
+        onRejectCall: () => this.handlePhoneCall(false),
+      },
+      SaveSystem.hasSave()
+    );
+
+    window.addEventListener('resize', () => this.applyRendererSize());
+    window.addEventListener('pointerdown', () => this.audio.unlock(), { once: true });
+    window.addEventListener('keydown', () => this.audio.unlock(), { once: true });
+
+    // Expose read-only diagnostics on window for automated verification
+    (window as unknown as Record<string, unknown>).__NEON_TRIANGLE__ = this;
+  }
+
+  private applyRendererSize(): void {
+    const cap = QUALITY_SETTINGS[this.saveState.quality].pixelRatioCap;
+    const pr = Math.min(window.devicePixelRatio || 1, cap);
+    this.renderer.setPixelRatio(pr);
+    this.renderer.setSize(window.innerWidth, window.innerHeight, false);
+    this.composer?.setPixelRatio(pr);
+    this.composer?.setSize(window.innerWidth, window.innerHeight);
+    this.bloomPass?.setSize(window.innerWidth, window.innerHeight);
+    this.cameraCtrl?.resize(window.innerWidth / Math.max(1, window.innerHeight));
+  }
+
+  private renderSceneFrame(): number {
+    if (this.composer && this.saveState.quality !== 'low') {
+      this.composer.render();
+      return this.lastSceneDrawCalls;
+    }
+    this.renderer.render(this.scene, this.cameraCtrl.camera);
+    return this.renderer.info.render.calls;
+  }
+
+  private loadRegionForProtagonist(p: { regionId: 'hk-macau' | 'taiwan'; x: number; z: number }): void {
+    const reg = this.regions.loadRegion(p.regionId);
+    const qCfg = QUALITY_SETTINGS[this.saveState.quality];
+    this.vehicles.populateRegion(
+      reg.vehicleSpawns,
+      reg.roadNodes,
+      reg.driveSide,
+      qCfg.maxTraffic,
+      reg.id === 'taiwan'
+    );
+    this.peds.populate(p.x, p.z, qCfg.maxPeds, reg.id === 'hk-macau');
+    this.combat.clearHostiles();
+  }
+
+  private beginPlay(startPrologue: boolean, resumeSaved: boolean): void {
+    this.audio.unlock();
+    this.inMenu = false;
+    this.hud.hideMenuAndShowHUD();
+
+    if (!resumeSaved) {
+      this.saveState = SaveSystem.createDefault();
+      this.protagonists = new ProtagonistSystem(this.saveState.protagonists, 'kit');
+      this.economy = new EconomySystem(this.saveState.wallet);
+      this.missions = new MissionEngine([]);
+      this.wanted.clearAll(true);
+      this.loadRegionForProtagonist(this.protagonists.getActive());
+    } else if (this.saveState.activeMissionId) {
+      this.missions.startMission(this.saveState.activeMissionId, this.saveState.activeMissionStep);
+    }
+
+    if (startPrologue) {
+      this.launchMission('s1_berth8_prologue', true);
+    } else {
+      const p = this.protagonists.getActive();
+      this.cameraCtrl.snapTo({ x: p.x, y: p.y, z: p.z, yaw: p.yaw, mode: 'onFoot' });
+      this.hud.showToast('歡迎來到《霓虹三角》！按 F 上車（旁邊就係夜狼 R34），點左下雷達可切換三主角。', 5.5);
+    }
+  }
+
+  start(): void {
+    this.lastTime = performance.now();
+    const loop = (now: number) => {
+      this.rafId = requestAnimationFrame(loop);
+      const realDt = Math.min(0.05, Math.max(0.001, (now - this.lastTime) / 1000));
+      this.lastTime = now;
+      this.tick(realDt);
+    };
+    this.rafId = requestAnimationFrame(loop);
+  }
+
+  stop(): void {
+    cancelAnimationFrame(this.rafId);
+  }
+
+  private tick(realDt: number): void {
+    this.elapsed += realDt;
+    const region = this.regions.getActiveRegion();
+    const p = this.protagonists.getActive();
+
+    if (this.inMenu) {
+      if (region instanceof HKMacauRegion) {
+        region.streamAround(242, 29);
+      }
+      region.update(realDt, this.elapsed, this.weather.getWeather() === 'typhoon_t8');
+      this.weather.update(realDt, new THREE.Vector3(242, 25, 29), this.saveState.quality, false);
+      this.cameraCtrl.update(realDt, { x: 242, y: 18, z: 45, yaw: 0, mode: 'menu' });
+      this.renderSceneFrame();
+      return;
+    }
+
+    // Stream real 1:1 Hong Kong open-data spatial chunks around active protagonist
+    if (region instanceof HKMacauRegion) {
+      region.streamAround(p.x, p.z);
+    }
+
+    // Consume discrete actions
+    for (const act of this.input.consumeActions()) {
+      this.handleAction(act);
+    }
+
+    const snap = this.input.sample();
+    if (!this.hud.isModalOpen()) {
+      this.cameraCtrl.addLookDelta(snap.lookDeltaX, snap.lookDeltaY);
+      this.cameraCtrl.addZoom(snap.zoomDelta);
+    }
+
+    // Ability time dilation (Kit 0.5x bullet time driving, Wen-Tao 0.65x tactical lock)
+    this.protagonists.update(realDt);
+    const timeScale = this.hud.isModalOpen()
+      ? 0
+      : this.protagonists.getWorldTimeScale(this.activeVehicle !== null);
+    const worldDt = realDt * timeScale;
+
+    if (worldDt > 0) {
+      this.updateSimulation(worldDt, realDt, snap);
+    }
+
+    // Update unparented 3-state lerp camera
+    const camMode = this.resolveCameraMode(snap.aim);
+    const targetY = this.interiors.isInside() ? 0 : p.y;
+    const speedKmh = this.activeVehicle ? this.activeVehicle.state.speedMs * 3.6 : 0;
+    this.cameraCtrl.update(realDt, {
+      x: p.x,
+      y: targetY,
+      z: p.z,
+      yaw: this.activeVehicle ? this.activeVehicle.state.yaw : p.yaw,
+      mode: camMode,
+      speedKmh,
+    });
+
+    // Render HDR bloom frame & sample 3D scene Draw Calls telemetry
+    const drawCalls = this.renderSceneFrame();
+
+    // Update Minimap & HUD with real streamed Hong Kong streets & LandsD landmarks
+    const district = region.getDistrictAt(p.x, p.z);
+    const realStreet = region instanceof HKMacauRegion ? region.getNearestStreet(p.x, p.z) : null;
+    const realLandmark = region instanceof HKMacauRegion ? region.getNearestLandmark(p.x, p.z) : null;
+    const activeMission = this.missions.getActive();
+    const wp = activeMission ? activeMission.spec.waypoints[activeMission.stepIndex] : null;
+    const veh = this.activeVehicle;
+    const marineRad = veh ? getMarineRadarDetectionRadius(veh.state) : 130;
+
+    this.hud.minimap.render(
+      {
+        playerX: p.x,
+        playerZ: p.z,
+        playerYaw: veh ? veh.state.yaw : p.yaw,
+        roadNodes: region.roadNodes,
+        realRoads: region instanceof HKMacauRegion ? region.getNearbyRealRoads(p.x, p.z) : undefined,
+        zones: region.interactiveZones,
+        police: this.vehicles.getPoliceVehicles(),
+        waypoint: wp,
+        marinePolicePos: this.peds.getMarinePolicePosition(),
+        marineRadarRadius: marineRad,
+        isTaiwan: region.id === 'taiwan',
+      },
+      this.elapsed
+    );
+
+    const liveDistrictZh = this.interiors.isInside()
+      ? this.interiors.getActiveDescriptor()?.nameZh ?? district.nameZh
+      : realStreet?.nameZh
+        ? `${district.nameZh} · ${realStreet.nameZh}`
+        : district.nameZh;
+    const liveDistrictEn = realStreet?.nameEn
+      ? realLandmark?.nameZh
+        ? `${realStreet.nameEn} · ${realLandmark.nameZh}`
+        : realStreet.nameEn
+      : district.nameEn;
+
+    this.hud.updateHUD(realDt, {
+      protag: p,
+      wallet: this.economy.wallet,
+      wanted: this.wanted.getSnapshot(),
+      districtZh: liveDistrictZh,
+      districtEn: liveDistrictEn,
+      driveSide: region.driveSide,
+      isTaiwan: region.id === 'taiwan',
+      weatherLabel: this.weather.getProfile().labelZh,
+      timeOfDay: this.weather.getTimeOfDay(),
+      drawCalls,
+      inVehicle: veh !== null,
+      vehicleName: veh ? veh.spec.nameZh : '',
+      speedKmh,
+      fuel: veh ? veh.state.fuel : 100,
+      nos: veh ? veh.state.nosCharge : 0,
+      stealthLightsOff: veh ? veh.state.stealthLightsOff : false,
+      weaponName: WEAPON_SPECS[p.activeWeapon].nameZh,
+      ammo: p.ammo[p.activeWeapon],
+      radioLabel: this.audio.getRadioLabel(),
+      promptText: this.buildContextualPrompt(),
+      mission: activeMission,
+      activeCall: this.phone.getActiveCall(),
+      aiming: snap.aim && !veh,
+    });
+
+    // Periodic autosave (every 15 seconds)
+    this.autosaveTimer += realDt;
+    if (this.autosaveTimer >= 15) {
+      this.autosaveTimer = 0;
+      this.persistSave();
+    }
+  }
+
+  private resolveCameraMode(aiming: boolean): CameraMode {
+    if (this.interiors.isInside()) return 'interior';
+    if (this.protagonists.isDroneViewActive()) return 'drone';
+    if (this.activeVehicle) return this.hoodCamera ? 'hood' : 'driving';
+    if (aiming) return 'aiming';
+    return 'onFoot';
+  }
+
+  private updateSimulation(
+    dt: number,
+    realDt: number,
+    snap: ReturnType<InputManager['sample']>
+  ): void {
+    const region = this.regions.getActiveRegion();
+    const p = this.protagonists.getActive();
+    const weatherMode = this.weather.getWeather();
+    const weatherProf = this.weather.getProfile();
+    const vis = this.protagVisuals[p.id];
+
+    // Toggle active protagonist mesh visibility
+    for (const [id, mesh] of Object.entries(this.protagVisuals)) {
+      mesh.root.visible = id === p.id && !this.activeVehicle && !this.ridingStealthTransit;
+    }
+
+    if (this.interiors.isInside()) {
+      // Smooth indoor movement clamped inside 14m x 12m room
+      const speed = 4.6;
+      const moveAngle = p.yaw + this.cameraCtrl.getOrbitYaw();
+      const fwdX = Math.sin(moveAngle);
+      const fwdZ = Math.cos(moveAngle);
+      const rX = Math.cos(moveAngle);
+      const rZ = -Math.sin(moveAngle);
+      p.x = Math.max(-5.8, Math.min(5.8, p.x + (fwdX * snap.moveY + rX * snap.moveX) * speed * dt));
+      p.z = Math.max(-4.6, Math.min(5.2, p.z + (fwdZ * snap.moveY + rZ * snap.moveX) * speed * dt));
+      p.y = 0;
+      vis.root.position.set(p.x, 0, p.z);
+      vis.root.rotation.y = p.yaw;
+      return;
+    }
+
+    region.update(dt, this.elapsed, weatherMode === 'typhoon_t8');
+
+    // 1. Player Movement: Stealth Transit vs Vehicle vs On-Foot
+    if (this.ridingStealthTransit && region instanceof HKMacauRegion) {
+      const pos =
+        this.ridingStealthTransit === 'tram'
+          ? region.getTramPosition()
+          : region.getFerryPosition();
+      p.x = pos.x;
+      p.y = pos.y + 1.8;
+      p.z = pos.z;
+    } else if (this.activeVehicle) {
+      const vehRes = this.vehicles.updatePlayerVehicle(
+        this.activeVehicle,
+        {
+          throttle: snap.moveY,
+          steer: -snap.moveX,
+          handbrake: snap.handbrakeOrJump,
+          nos: snap.sprintOrNos,
+        },
+        dt,
+        this.weather.getGrip(),
+        weatherMode,
+        region.elevation,
+        this.collisions,
+        p.id === 'kit' && p.abilityActiveTime > 0
+      );
+      p.x = this.activeVehicle.state.x;
+      p.y = this.activeVehicle.state.y;
+      p.z = this.activeVehicle.state.z;
+      p.yaw = this.activeVehicle.state.yaw;
+
+      if (vehRes.rammedGate) {
+        this.wanted.setMinimumStars(4);
+        this.audio.broadcastBreakingNews('有改裝車高速撞爛港珠澳大橋香港口岸閘口硬闖過境，兩地警方封橋追截！');
+        this.hud.showToast('成功撞爛港珠澳大橋口岸閘口！觸發 4 星跨海追捕！', 5);
+      } else if (vehRes.impactForce > 16) {
+        const isDay = this.weather.getTimeOfDay() >= 7 && this.weather.getTimeOfDay() <= 18;
+        const district = region.getDistrictAt(p.x, p.z);
+        const res = this.wanted.addHeat(8, {
+          wearingMask: p.wearingMask,
+          isDaytimeDowntown: isDay && Boolean(district.hasCCTV),
+          dashcamCrime: true,
+        });
+        if (res.triggeredViral) {
+          this.audio.broadcastBreakingNews('【車 CAM 瘋傳】鬧市狂飆撞車片網上爆紅，全城市民已認出涉案司機外貌！');
+          this.hud.showToast('⚠️ 車 CAM 拍片爆紅！你已被全城起底，快去車房噴漆或牡丹樓換裝！', 5.5);
+        }
+      }
+    } else {
+      // On-foot movement & combat
+      const moveSpeed = snap.sprintOrNos ? 7.6 : 4.8;
+      const moveMag = Math.hypot(snap.moveX, snap.moveY);
+      if (moveMag > 0.08) {
+        const heading = p.yaw + this.cameraCtrl.getOrbitYaw();
+        const fx = Math.sin(heading);
+        const fz = Math.cos(heading);
+        const rx = Math.cos(heading);
+        const rz = -Math.sin(heading);
+        const vx = (fx * snap.moveY + rx * snap.moveX) / Math.max(1, moveMag);
+        const vz = (fz * snap.moveY + rz * snap.moveX) / Math.max(1, moveMag);
+
+        const nextX = p.x + vx * moveSpeed * dt;
+        const nextZ = p.z + vz * moveSpeed * dt;
+        const surf = region.elevation.sample(nextX, nextZ, weatherMode);
+        if (surf.kind !== 'water') {
+          const col = this.collisions.resolveCircle(nextX, nextZ, surf.y, SCALE.HUMAN_RADIUS, SCALE.HUMAN_HEIGHT);
+          p.x = col.x;
+          p.z = col.z;
+          p.y = surf.y;
+          p.yaw = Math.atan2(vx, vz);
+        }
+        this.walkPhase += dt * (snap.sprintOrNos ? 13 : 9);
+      }
+
+      // Animate articulated limbs + held weapon + mask
+      const swing = moveMag > 0.08 ? Math.sin(this.walkPhase) * 0.55 : 0;
+      vis.leftLeg.rotation.x = swing;
+      vis.rightLeg.rotation.x = -swing;
+      vis.leftArm.rotation.x = -swing * 0.7;
+      vis.rightArm.rotation.x = snap.aim ? -Math.PI * 0.48 : swing * 0.7;
+      vis.maskMesh.visible = p.wearingMask;
+      vis.stoolProp.visible = p.activeWeapon === 'folding_stool';
+      vis.gunProp.visible = p.activeWeapon !== 'folding_stool';
+      vis.root.position.set(p.x, p.y, p.z);
+      vis.root.rotation.y = p.yaw;
+
+      // Weapon fire / melee strike
+      if (snap.fire && p.ammo[p.activeWeapon] > 0) {
+        const dir = new THREE.Vector3(Math.sin(p.yaw), 0, Math.cos(p.yaw)).normalize();
+        const origin = new THREE.Vector3(p.x, p.y + 1.4, p.z);
+        const tacticalLock = p.id === 'wentao' && p.abilityActiveTime > 0;
+        const fireRes = this.combat.fireWeapon(
+          p.activeWeapon,
+          origin,
+          dir,
+          this.protagonists.getOffenseMultiplier(),
+          tacticalLock
+        );
+        if (fireRes.fired) {
+          if (p.ammo[p.activeWeapon] < 900) p.ammo[p.activeWeapon]--;
+          this.audio.playShot(fireRes.audioKind);
+
+          // Unsilenced firearms trigger pedestrian panic & wanted heat; silenced USP = 0 heat!
+          if (!fireRes.silenced) {
+            const reported = this.peds.triggerGunshotPanic(p.x, p.z);
+            this.wanted.addHeat(reported ? 14 : 7, { wearingMask: p.wearingMask });
+          }
+
+          if (fireRes.killedEnemy) {
+            this.missions.recordMissionKill();
+            if (fireRes.loot) {
+              const totalLoot = fireRes.loot.cash + fireRes.loot.watchBonus;
+              this.economy.addFunds(region.defaultCurrency, totalLoot);
+              this.hud.showToast(
+                `擊倒 ${fireRes.killedEnemy.nameZh}！搜身獲 ${region.defaultCurrency} ${totalLoot}${
+                  fireRes.loot.watchBonus > 0 ? '（含名錶！）' : ''
+                }${fireRes.loot.vipKeycard ? '＋VIP門禁卡' : ''}`
+              );
+            }
+            this.checkFightClubVictory();
+          }
+        }
+      }
+    }
+
+    // 2. Hostile Combat AI Damage
+    const blockingWithStool = !this.activeVehicle && snap.aim && p.activeWeapon === 'folding_stool';
+    const dmgMult = this.protagonists.getDamageTakenMultiplier(blockingWithStool);
+    const dmg = this.combat.update(dt, new THREE.Vector3(p.x, p.y, p.z), dmgMult);
+    if (dmg > 0) {
+      p.hp = Math.max(0, p.hp - dmg);
+      if (p.hp <= 0) {
+        this.handlePlayerWasted();
+        return;
+      }
+    }
+
+    // 3. Weather, Lightning & Typhoon Falling Sign Hazard
+    const district = region.getDistrictAt(p.x, p.z);
+    const wEv = this.weather.update(
+      dt,
+      new THREE.Vector3(p.x, p.y, p.z),
+      this.saveState.quality,
+      Boolean(district.hasCCTV)
+    );
+    if (wEv.lightningStruck) this.audio.playThunder();
+    if (wEv.fallingSignHit) {
+      p.hp = Math.max(1, p.hp - 18);
+      this.hud.showToast('⚠️ 八號風球強風吹跌霓虹招牌！小心頭頂！', 3.5);
+    }
+
+    // 4. Police Spawning, Traffic AI, Pedestrians & Marine Police Radar
+    const stars = this.wanted.getStars();
+    const desiredPolice = this.wanted.getDesiredPoliceCount(weatherProf.policeCooldownMult);
+    this.vehicles.ensurePolicePursuitCount(
+      desiredPolice,
+      p.x,
+      p.z,
+      region.elevation,
+      weatherMode,
+      stars >= 4
+    );
+
+    const trafficRes = this.vehicles.updateTrafficAndPolice(
+      dt,
+      new THREE.Vector3(p.x, p.y, p.z),
+      this.activeVehicle?.id ?? null,
+      region.roadNodes,
+      region.driveSide,
+      region.elevation,
+      weatherMode,
+      stars
+    );
+
+    // Check bust condition if on foot and surrounded by police at high wanted
+    if (trafficRes.policeProximityHit && !this.activeVehicle && stars >= 2) {
+      this.handlePlayerBusted();
+      return;
+    }
+
+    const marineRad = this.activeVehicle ? getMarineRadarDetectionRadius(this.activeVehicle.state) : 130;
+    const pedRes = this.peds.update(
+      dt,
+      new THREE.Vector3(p.x, p.y, p.z),
+      region.elevation,
+      weatherMode,
+      weatherProf.pedDensity,
+      marineRad
+    );
+    if (pedRes.marineDetectedPlayer) {
+      this.wanted.setMinimumStars(3);
+      this.hud.showToast('水警雷達鎖定大飛快艇！按 L 熄燈加速甩開！', 3.5);
+    }
+
+    // 5. Wanted System Update (CCTV, Auto-Decay, ICAC Freeze)
+    let nearestPoliceDist = Infinity;
+    for (const pv of this.vehicles.getPoliceVehicles()) {
+      const d = Math.hypot(pv.state.x - p.x, pv.state.z - p.z);
+      if (d < nearestPoliceDist) nearestPoliceDist = d;
+    }
+
+    const wUp = this.wanted.update(
+      dt,
+      p.x,
+      p.z,
+      p.wearingMask,
+      region.cctvNodes,
+      nearestPoliceDist,
+      this.ridingStealthTransit !== null
+    );
+    this.economy.wallet.bankFrozen = this.wanted.isBankFrozen();
+    if (wUp.cctvLockedNow) {
+      this.hud.showToast('天眼 CCTV 鎖定樣貌！熱度 ×1.8，請即戴口罩或往牡丹樓洗手間換裝！', 4.5);
+    } else if (wUp.rekindledByIdentity) {
+      this.hud.showToast('便衣認出你已被記錄的樣貌，通緝重燃！', 4);
+    }
+
+    // 6. Nearest Interactive Zone & Restricted Lau Fau Shan Compound Check
+    this.nearestZone = null;
+    let bestZDist = Infinity;
+    for (const z of region.interactiveZones) {
+      const d = Math.hypot(z.x - p.x, z.z - p.z);
+      if (d <= z.radius && d < bestZDist) {
+        bestZDist = d;
+        this.nearestZone = z;
+      }
+    }
+    if (this.nearestZone?.kind === 'restricted_compound' && stars < 2 && !p.wearingMask) {
+      this.wanted.setMinimumStars(2);
+      this.hud.showToast('闖入流浮山禁區據點！觸發 2 星警戒！', 3.5);
+    }
+
+    // 7. 8-Slot Mission Progress & Random Darknet/Scam Phone Calls
+    const mRes = this.missions.update(dt, p.x, p.z, region.id, p.id);
+    if (mRes.event === 'step_advanced' && mRes.spec) {
+      this.audio.playChime(740, 0.14);
+      const nextStep = this.missions.getActive()?.stepIndex ?? 0;
+      if (mRes.spec.id === 's1_berth8_prologue' && nextStep === 1) {
+        this.wanted.setMinimumStars(4);
+        this.audio.broadcastBreakingNews('葵涌第 8 泊位爆發激烈槍戰，一輛藍色改裝跑車正衝向紅隧！');
+      }
+      this.hud.showToast(`進度推進：${mRes.spec.waypoints[nextStep]?.labelZh ?? ''}`, 4.5);
+    } else if (mRes.event === 'passed' && mRes.spec) {
+      this.economy.addFunds(mRes.spec.rewardCurrency, mRes.spec.rewardAmount);
+      if (mRes.spec.id === 'mo_fengshui_break') {
+        this.saveState.fengShuiBroken = true;
+      }
+      this.audio.playChime(920, 0.25);
+      this.audio.broadcastBreakingNews(`【全城震驚】${mRes.spec.titleZh} 現場遭神秘人物突破，警方全面戒備！`);
+      this.hud.showStatusBanner(
+        'passed',
+        `${mRes.spec.titleZh} — 酬勞 ${mRes.spec.rewardCurrency} ${mRes.spec.rewardAmount.toLocaleString()} 已入袋`
+      );
+      this.persistSave();
+    } else if (mRes.event === 'failed' && mRes.spec) {
+      this.combat.clearHostiles();
+      this.hud.showStatusBanner('failed', `${mRes.spec.titleZh} 失手，底片倒帶重整！`, [
+        { label: '重試切片', onClick: () => this.launchMission(mRes.spec!.id, true) },
+        { label: '返回自由模式', onClick: () => {} },
+      ]);
+    }
+
+    const incoming = this.phone.update(realDt, this.missions.getActive() !== null);
+    if (incoming) {
+      this.audio.playChime(580, 0.18);
+    }
+
+    // 8. Audio Engine Sync
+    this.audio.update(
+      realDt,
+      this.activeVehicle !== null,
+      this.activeVehicle ? this.activeVehicle.state.speedMs * 3.6 : 0,
+      this.activeVehicle?.spec.category === 'boat',
+      weatherProf.rainIntensity,
+      stars > 0 && desiredPolice > 0,
+      this.protagonists.getWorldTimeScale(this.activeVehicle !== null)
+    );
+  }
+
+  private buildContextualPrompt(): string | null {
+    const p = this.protagonists.getActive();
+    if (this.interiors.isInside()) {
+      return '[E] 開啟室內行動選單／離場';
+    }
+    if (this.ridingStealthTransit) {
+      return `[F] 離開${this.ridingStealthTransit === 'tram' ? '叮叮電車' : '天星小輪'}（慢活消星中）`;
+    }
+    if (this.nearestZone) {
+      return `[E] ${this.nearestZone.nameZh}`;
+    }
+    if (!this.activeVehicle) {
+      const reg = this.regions.getActiveRegion();
+      if (reg instanceof HKMacauRegion) {
+        if (Math.hypot(reg.getTramPosition().x - p.x, reg.getTramPosition().z - p.z) < 9) {
+          return '[F] 跳上「叮叮」電車（1–2 星慢活掩護消星）';
+        }
+        if (Math.hypot(reg.getFerryPosition().x - p.x, reg.getFerryPosition().z - p.z) < 16) {
+          return '[F] 登上「天星小輪」過海（1–2 星慢活消星）';
+        }
+      }
+      const nearVeh = this.vehicles.findNearestVehicle(p.x, p.y, p.z, 5.5);
+      if (nearVeh) {
+        const stealVerb = nearVeh.role === 'traffic' ? '拉司機搶車' : '上車／登艇';
+        return `[F] ${stealVerb}：${nearVeh.spec.nameZh}`;
+      }
+    }
+    return null;
+  }
+
+  private handleAction(act: string): void {
+    if (act === 'pause') {
+      if (this.hud.isModalOpen()) {
+        this.hud.closeModal();
+      } else {
+        this.openSettings();
+      }
+      return;
+    }
+    if (this.hud.isModalOpen()) return;
+
+    const p = this.protagonists.getActive();
+
+    switch (act) {
+      case 'enterExit':
+        this.handleEnterExitVehicle();
+        break;
+      case 'interact':
+        this.handleInteract();
+        break;
+      case 'ability':
+        if (this.protagonists.activateAbility()) {
+          this.audio.playChime(520, 0.2);
+          this.hud.showToast(`啟動【${p.abilityNameZh}】（持續 6 秒）！`, 2.5);
+        } else {
+          this.hud.showToast('特技能量不足（需 30 點）或冷卻中', 2);
+        }
+        break;
+      case 'mask': {
+        const on = this.protagonists.toggleMask();
+        this.hud.showToast(on ? '已戴上口罩（天眼 CCTV 無法鎖定樣貌）' : '已除下口罩', 2.5);
+        break;
+      }
+      case 'jammer':
+        if (p.jammerCharges > 0) {
+          p.jammerCharges--;
+          this.wanted.activateJammer();
+          this.hud.showToast('啟動鴨寮街信號干擾器！15 秒內癱瘓 CCTV 並截斷警車增援！', 4);
+        } else {
+          this.hud.showToast('沒有信號干擾器，可去深水埗鴨寮街電子檔購買。', 3);
+        }
+        break;
+      case 'cameraToggle':
+        if (this.protagonists.isAbilityActive('wentao')) {
+          this.protagonists.toggleDroneView();
+        } else {
+          this.hoodCamera = !this.hoodCamera;
+        }
+        break;
+      case 'radioCycle':
+        this.hud.showToast(this.audio.cycleRadio(), 2.2);
+        break;
+      case 'stealthLights':
+        if (this.activeVehicle) {
+          this.activeVehicle.state.stealthLightsOff = !this.activeVehicle.state.stealthLightsOff;
+          this.vehicles.updateVehicleLights(this.activeVehicle);
+          this.hud.showToast(
+            this.activeVehicle.state.stealthLightsOff
+              ? '已熄燈匿蹤（大飛水警雷達偵測縮至 42m）'
+              : '已重開航行燈／車頭燈',
+            2.8
+          );
+        }
+        break;
+      case 'weaponCycle': {
+        const w = this.protagonists.cycleWeapon();
+        this.hud.showToast(`切換武器：${WEAPON_SPECS[w].nameZh}`, 2);
+        break;
+      }
+      case 'switchKit':
+        this.handleSwitchProtagonist('kit');
+        break;
+      case 'switchFai':
+        this.handleSwitchProtagonist('fai');
+        break;
+      case 'switchWentao':
+        this.handleSwitchProtagonist('wentao');
+        break;
+      case 'acceptCall':
+        this.handlePhoneCall(true);
+        break;
+      case 'rejectCall':
+        this.handlePhoneCall(false);
+        break;
+      case 'phone': {
+        const rates = this.economy.getRates();
+        this.hud.showToast(
+          `【三角網匯率】1 HKD = ${rates.MOP} MOP / ${rates.TWD} TWD｜未洗黑錢 HK$${this.economy.wallet.dirtyCashHKD}`,
+          4.5
+        );
+        break;
+      }
+    }
+  }
+
+  private handleEnterExitVehicle(): void {
+    const p = this.protagonists.getActive();
+    if (this.interiors.isInside()) return;
+
+    if (this.ridingStealthTransit) {
+      this.ridingStealthTransit = null;
+      const surf = this.regions.getActiveRegion().elevation.sample(p.x, p.z, this.weather.getWeather());
+      p.y = surf.kind === 'water' ? 0 : surf.y;
+      if (surf.kind === 'water') {
+        p.x = 900;
+        p.z = 395;
+      }
+      this.hud.showToast('已落車／登岸', 2);
+      return;
+    }
+
+    if (this.activeVehicle) {
+      const v = this.activeVehicle;
+      this.activeVehicle = null;
+      // Place player neatly beside vehicle (or on dock if exiting Dai-Fei near pier)
+      p.x = v.state.x + Math.cos(v.state.yaw) * 2.4;
+      p.z = v.state.z - Math.sin(v.state.yaw) * 2.4;
+      const surf = this.regions.getActiveRegion().elevation.sample(p.x, p.z, this.weather.getWeather());
+      if (surf.kind === 'water') {
+        // Snap gently to nearest pier shore
+        p.x = v.state.x > -900 ? -395 : -1350;
+        p.z = v.state.x > -900 ? 540 : 120;
+        p.y = 0;
+      } else {
+        p.y = surf.y;
+      }
+      this.hoodCamera = false;
+      return;
+    }
+
+    // Check slow-stealth Ding Ding Tram or Star Ferry first
+    const reg = this.regions.getActiveRegion();
+    if (reg instanceof HKMacauRegion) {
+      if (Math.hypot(reg.getTramPosition().x - p.x, reg.getTramPosition().z - p.z) < 9) {
+        this.ridingStealthTransit = 'tram';
+        this.economy.spendFunds('HKD', ECONOMY_COSTS.TRAM_FERRY_FARE_HKD);
+        this.hud.showToast('已跳上叮叮二樓車尾，1–2 星通緝自動快速消星！', 3.5);
+        return;
+      }
+      if (Math.hypot(reg.getFerryPosition().x - p.x, reg.getFerryPosition().z - p.z) < 16) {
+        this.ridingStealthTransit = 'ferry';
+        this.economy.spendFunds('HKD', ECONOMY_COSTS.TRAM_FERRY_FARE_HKD);
+        this.hud.showToast('已搭上天星小輪過海，混入人群避開追捕！', 3.5);
+        return;
+      }
+    }
+
+    const near = this.vehicles.findNearestVehicle(p.x, p.y, p.z, 6.2);
+    if (near) {
+      if (near.role === 'traffic' || near.role === 'police') {
+        near.role = 'parked';
+        this.wanted.addHeat(16, { wearingMask: p.wearingMask });
+        this.hud.showToast(`強搶 ${near.spec.nameZh}！警方已接報！`, 3);
+      }
+      this.activeVehicle = near;
+      this.audio.playChime(440, 0.08);
+    }
+  }
+
+  private handleInteract(): void {
+    if (this.interiors.isInside()) {
+      const desc = this.interiors.getActiveDescriptor();
+      if (desc) this.hud.openInteriorModal(desc);
+      return;
+    }
+
+    const z = this.nearestZone;
+    if (!z) return;
+    const p = this.protagonists.getActive();
+
+    if (z.interiorId) {
+      this.activeVehicle = null;
+      const desc = this.interiors.enter(z.interiorId, new THREE.Vector3(p.x, p.y, p.z));
+      if (desc) {
+        this.regions.setExteriorVisible(false);
+        p.x = 0;
+        p.y = 0;
+        p.z = 3.2;
+        p.yaw = Math.PI;
+        this.hud.openInteriorModal(desc);
+      }
+      return;
+    }
+
+    switch (z.kind) {
+      case 'mtr':
+        this.hud.openMTRModal(
+          this.mtr.getStations(),
+          z.id,
+          this.wanted.getStars(),
+          this.mtr.getTunnelHideoutCost()
+        );
+        break;
+      case 'garage':
+        if (!this.activeVehicle) {
+          this.hud.showToast('請先駕車駛入車房才可噴漆改裝！', 3);
+        } else if (this.economy.spendFunds('HKD', ECONOMY_COSTS.GARAGE_RESPRAY_HKD)) {
+          this.vehicles.resprayVehicle(this.activeVehicle);
+          this.activeVehicle.state.nosCharge = 100;
+          this.wanted.applyGarageRespray();
+          this.hud.showToast('車房噴漆換色完成！熱度 −50、車 CAM 起底解除、NOS 已滿！', 4);
+        } else {
+          this.hud.showToast('港幣不足 HK$200！', 2.5);
+        }
+        break;
+      case 'gas_legit':
+        if (!this.activeVehicle) {
+          this.hud.showToast('請駕車入油站！', 2.5);
+        } else if (this.economy.spendFunds('HKD', ECONOMY_COSTS.LEGIT_FUEL_HKD)) {
+          this.activeVehicle.state.fuel = 100;
+          this.hud.showToast('正規油站入滿油，花費 HK$180（安全無風險）。', 3);
+        }
+        break;
+      case 'gas_illicit': {
+        if (!this.activeVehicle) {
+          this.hud.showToast('請駕車到新界私油站入「鬼油」！', 2.5);
+          break;
+        }
+        const res = this.economy.buyIllicitFuel();
+        if (res.ok) {
+          this.activeVehicle.state.fuel = 100;
+          this.activeVehicle.state.nosCharge = 100;
+          if (res.fireCustomsRaid) {
+            this.wanted.setMinimumStars(2);
+            this.audio.broadcastBreakingNews('新界私油黑市遭消防處特遣隊與海關突擊掃場！');
+          }
+        }
+        this.hud.showToast(res.messageZh, 4.5);
+        break;
+      }
+      case 'convenience_store':
+        if (this.economy.spendFunds('HKD', ECONOMY_COSTS.CONVENIENCE_FINE_PAY_HKD)) {
+          p.fineDebt = 0;
+          this.wanted.applyConvenienceFine();
+          this.hud.showToast('已於 8 仔便利店繳清罰單（HK$2,000），熱度 −15！', 3.5);
+        } else {
+          this.hud.showToast('港幣不足 HK$2,000。', 2.5);
+        }
+        break;
+      case 'airport_gate':
+        this.hud.openAirportModal(this.regions.getActiveRegion().id === 'hk-macau', p.hasFakePassport);
+        break;
+      case 'money_changer':
+        this.hud.openMoneyChangerModal(this.economy.getRates());
+        break;
+      case 'casino_boat':
+        this.hud.openCasinoModal(z.nameZh, this.regions.getActiveRegion().getDistrictAt(p.x, p.z).currency);
+        break;
+      case 'fight_club':
+        this.hud.openFightClubModal(this.saveState.fightClubWins);
+        break;
+      case 'mission_start':
+      case 'taiwan_range':
+      case 'restricted_compound':
+        if (z.missionId) {
+          this.launchMission(z.missionId, false);
+        }
+        break;
+      case 'fengshui_lion':
+        this.hud.showToast('已向石獅潑紅油！如正進行破雀籠陣任務請直衝下一個石獅！', 3);
+        break;
+    }
+  }
+
+  private handleInteriorAction(actionId: string): void {
+    const p = this.protagonists.getActive();
+    if (actionId === 'exit_interior') {
+      const ret = this.interiors.exit();
+      this.regions.setExteriorVisible(true);
+      p.x = ret.x;
+      p.y = ret.y;
+      p.z = ret.z;
+      return;
+    }
+
+    if (actionId === 'mburger_heal') {
+      p.hp = p.maxHp;
+      const cooled = this.wanted.applyMBurgerCooldown();
+      this.hud.showToast(
+        cooled
+          ? '於牡丹樓食餐回滿血量兼避風頭，熱度 −20！'
+          : '已回滿血量！（通緝超過 2 星無法單靠坐低消熱）',
+        3.5
+      );
+    } else if (actionId === 'mburger_washroom') {
+      this.wanted.applyWashroomDisguise();
+      this.hud.showToast('洗手間 5 秒極速換裝完成！天眼樣貌與車 CAM 起底已清零！', 4);
+    } else if (actionId === 'buy_fake_passport') {
+      if (this.economy.wallet.HKD < ECONOMY_COSTS.FAKE_PASSPORT_HKD) {
+        this.hud.showToast(`假護照需要 HK$${ECONOMY_COSTS.FAKE_PASSPORT_HKD}。`, 3);
+      } else {
+        this.hud.openHeartbeatQTEModal();
+        return;
+      }
+    } else if (actionId === 'buy_mask_ammo') {
+      if (this.economy.spendFunds('HKD', 350)) {
+        p.ammo.silenced_usp += 40;
+        p.ammo.sawed_off += 18;
+        p.ammo.compact_m16 += 60;
+        this.hud.showToast('重慶大廈黑市彈藥已補滿！', 3);
+      }
+    } else if (actionId === 'buy_jammer') {
+      if (this.economy.spendFunds('HKD', ECONOMY_COSTS.JAMMER_HKD)) {
+        p.jammerCharges++;
+        this.hud.showToast('已購得鴨寮街信號干擾器（按 G 啟用 15 秒癱瘓 CCTV 與警援）！', 4);
+      } else {
+        this.hud.showToast('港幣不足 HK$900。', 2.5);
+      }
+    } else if (actionId === 'start_s1') {
+      const ret = this.interiors.exit();
+      this.regions.setExteriorVisible(true);
+      p.x = ret.x;
+      p.y = ret.y;
+      p.z = ret.z;
+      this.launchMission('s1_berth8_prologue', true);
+      return;
+    } else if (actionId === 'play_baccarat') {
+      this.hud.openCasinoModal('新葡金 VIP 廳・真規則百家樂', 'MOP');
+      return;
+    } else if (actionId === 's4_social') {
+      this.economy.addFunds('MOP', 3500);
+      this.hud.showStatusBanner('passed', '【S4 社交線】零熱度取得新葡金門禁卡，袋 MOP$3,500！');
+    } else if (actionId === 's4_ruthless') {
+      this.economy.addFunds('MOP', 7000);
+      this.wanted.setMinimumStars(3);
+      this.hud.showStatusBanner('passed', '【S4 冷血線】強奪門禁卡贏雙倍 MOP$7,000，已觸發 3 星圍捕！');
+    }
+
+    // Re-open interior prompt smoothly if still inside
+    if (this.interiors.isInside()) {
+      const ret = this.interiors.exit();
+      this.regions.setExteriorVisible(true);
+      p.x = ret.x;
+      p.y = ret.y;
+      p.z = ret.z;
+    }
+  }
+
+  private handleHeartbeatResult(cursor01: number): void {
+    const p = this.protagonists.getActive();
+    if (EconomySystem.evaluateHeartbeatTap(cursor01)) {
+      if (this.economy.spendFunds('HKD', ECONOMY_COSTS.FAKE_PASSPORT_HKD)) {
+        p.hasFakePassport = true;
+        this.audio.playChime(880, 0.2);
+        this.hud.showToast('心跳穩定！成功入手假護照，現可經赤鱲角機場無損飛往台灣！', 5);
+      }
+    } else {
+      this.wanted.addHeat(18, { wearingMask: p.wearingMask });
+      this.hud.showToast('心跳過速惹起線人懷疑！交易失敗並引起警方注意！', 4);
+    }
+    if (this.interiors.isInside()) {
+      const ret = this.interiors.exit();
+      this.regions.setExteriorVisible(true);
+      p.x = ret.x;
+      p.y = ret.y;
+      p.z = ret.z;
+    }
+  }
+
+  private handleBorderCrossing(mode: 'legal' | 'fake_passport'): void {
+    const p = this.protagonists.getActive();
+    const currentlyHK = this.regions.getActiveRegion().id === 'hk-macau';
+    const res = this.economy.evaluateAirportBorder(mode, p.hasFakePassport, this.wanted.getStars());
+
+    if (!res.allowed) {
+      this.wanted.setMinimumStars(res.alarmStars);
+      this.audio.broadcastBreakingNews('赤鱲角機場海關觸發人臉識別警報，機場特警正全面封鎖客運大樓！');
+      this.hud.showToast(res.messageZh, 5);
+      return;
+    }
+
+    this.activeVehicle = null;
+    this.wanted.clearAll(false);
+    p.regionId = currentlyHK ? 'taiwan' : 'hk-macau';
+    const nextReg = this.regions.loadRegion(p.regionId);
+    const spawn = currentlyHK ? { x: 110, y: 0, z: 395 } : { x: -23420, y: 0, z: -1910 };
+    p.x = spawn.x;
+    p.y = spawn.y;
+    p.z = spawn.z;
+    this.loadRegionForProtagonist(p);
+    this.cameraCtrl.snapTo({ x: p.x, y: p.y, z: p.z, yaw: p.yaw, mode: 'onFoot' });
+    this.hud.showToast(
+      `${res.messageZh}（已切換至 ${nextReg.nameZh}｜${nextReg.driveSide === 'right' ? '靠右行駛' : '靠左行駛'}）`,
+      5.5
+    );
+    this.persistSave();
+  }
+
+  private handleMoneyChangerTrade(): void {
+    const res = this.economy.exchangeMoneyChanger('HKD', 'MOP', 1000);
+    if (res.stungByPolice) {
+      this.wanted.setMinimumStars(2);
+    }
+    this.hud.showToast(res.messageZh, 4.5);
+  }
+
+  private handleCasinoBet(side: 'player' | 'banker'): void {
+    const p = this.protagonists.getActive();
+    const cur = this.regions.getActiveRegion().getDistrictAt(p.x, p.z).currency;
+    const outcome = this.economy.playBaccarat(side, 1000, cur);
+    if (!outcome) {
+      this.hud.showToast(`${cur} 餘額不足 1,000！`, 3);
+      return;
+    }
+    const label = outcome.winner === 'tie' ? '和局退注' : outcome.netDelta > 0 ? `贏 ${cur} ${outcome.netDelta}` : `輸 ${cur} 1,000`;
+    this.hud.showToast(
+      `百家樂開牌：閒 ${outcome.playerTotal} 點 vs 莊 ${outcome.bankerTotal} 點 → ${label}！`,
+      4.5
+    );
+  }
+
+  private startColoaneFightClub(): void {
+    if (!this.economy.spendFunds('MOP', ECONOMY_COSTS.FIGHT_CLUB_BET_MOP)) {
+      this.hud.showToast('澳門幣不足 MOP$1,000 下注！', 3);
+      return;
+    }
+    this.activeVehicle = null;
+    this.activeFightClub = true;
+    const p = this.protagonists.getActive();
+    p.activeWeapon = 'folding_stool';
+    this.combat.spawnHostiles([
+      { id: 'fc_1', nameZh: '船廠拳王・阿虎', x: -33650, y: 0, z: 3132, hp: 110, isMeleeOnly: true },
+      { id: 'fc_2', nameZh: '黑拳猛人・鐵牛', x: -33660, y: 0, z: 3138, hp: 120, isMeleeOnly: true },
+    ]);
+    this.hud.showToast('路環黑拳開鑼！按 Q 開【狂暴血怒】揮折凳打低兩名拳手！', 5);
+  }
+
+  private checkFightClubVictory(): void {
+    if (!this.activeFightClub) return;
+    if (this.combat.getActiveHostiles().length === 0) {
+      this.activeFightClub = false;
+      this.saveState.fightClubWins++;
+      this.economy.addFunds('MOP', ECONOMY_COSTS.FIGHT_CLUB_BET_MOP * 2);
+      const p = this.protagonists.getActive();
+      p.maxHp += 15;
+      p.hp = p.maxHp;
+      this.hud.showStatusBanner('passed', '路環地下黑拳勝出！袋 MOP$2,000 兼永久抗打上限 +15 HP！');
+      this.persistSave();
+    }
+  }
+
+  private travelMTR(stationId: string): void {
+    const st = this.mtr.getStationById(stationId);
+    if (!st) return;
+    if (!this.economy.spendFunds('HKD', st.fareHKD)) {
+      this.hud.showToast(`港鐵車費不足 HK$${st.fareHKD}。`, 2.5);
+      return;
+    }
+    const p = this.protagonists.getActive();
+    this.activeVehicle = null;
+    this.ridingStealthTransit = null;
+    p.x = st.x;
+    p.y = 0;
+    p.z = st.z + 6;
+    if (this.wanted.getStars() <= 2) {
+      this.wanted.clearAll(false);
+    }
+    this.cameraCtrl.snapTo({ x: p.x, y: p.y, z: p.z, yaw: p.yaw, mode: 'onFoot' });
+    this.audio.playChime(700, 0.22);
+    this.hud.showToast(`已乘港鐵抵達【${st.nameZh}站】（扣 HK$${st.fareHKD}）`, 3.5);
+    this.persistSave();
+  }
+
+  private escapeViaMTRTunnel(): void {
+    if (!this.economy.spendFunds('HKD', this.mtr.getTunnelHideoutCost())) {
+      this.hud.showToast('港幣不足 HK$350 進入維修秘道！', 3);
+      return;
+    }
+    this.wanted.clearAll(false);
+    this.hud.showToast('已潛入港鐵廢棄維修隧道，徹底避開地面裝甲車與追捕！', 4.5);
+  }
+
+  private launchMission(missionId: string, teleportToStart: boolean): void {
+    const runtime = this.missions.startMission(missionId, 0);
+    if (!runtime) return;
+
+    const p = this.protagonists.getActive();
+    if (runtime.spec.protagonist !== 'any' && p.id !== runtime.spec.protagonist) {
+      this.handleSwitchProtagonist(runtime.spec.protagonist);
+    }
+
+    const activeP = this.protagonists.getActive();
+    if (teleportToStart) {
+      this.activeVehicle = null;
+      activeP.x = runtime.spec.startPos.x;
+      activeP.y = runtime.spec.startPos.y;
+      activeP.z = runtime.spec.startPos.z;
+      this.cameraCtrl.snapTo({ x: activeP.x, y: activeP.y, z: activeP.z, yaw: activeP.yaw, mode: 'onFoot' });
+    }
+
+    if (missionId === 's1_berth8_prologue') {
+      this.combat.spawnHostiles([
+        { id: 'b8_1', nameZh: '軍規伏擊槍手甲', x: -3366, y: 0, z: -6840, hp: 75 },
+        { id: 'b8_2', nameZh: '軍規伏擊槍手乙', x: -3354, y: 0, z: -6836, hp: 75 },
+        { id: 'b8_3', nameZh: '東星頭目護衛', x: -3348, y: 0, z: -6844, hp: 90 },
+      ]);
+      this.hud.showToast('【S1 序章】葵涌第 8 泊位爆發伏擊！清場後即跳上旁邊「夜狼 R34」衝過紅隧！', 6);
+    } else if (missionId === 'tw_wentao_range') {
+      this.combat.spawnHostiles([
+        { id: 'tw_t1', nameZh: '戰術標靶 1', x: 96, y: 20, z: -452, hp: 50, isTargetDummy: true },
+        { id: 'tw_t2', nameZh: '戰術標靶 2', x: 103, y: 20, z: -456, hp: 50, isTargetDummy: true },
+        { id: 'tw_t3', nameZh: '戰術標靶 3', x: 110, y: 20, z: -460, hp: 50, isTargetDummy: true },
+        { id: 'tw_t4', nameZh: '戰術標靶 4', x: 117, y: 20, z: -456, hp: 50, isTargetDummy: true },
+        { id: 'tw_t5', nameZh: '戰術標靶 5', x: 124, y: 20, z: -452, hp: 50, isTargetDummy: true },
+      ]);
+      this.hud.showToast('陽明山靶場啟動！按 Q 開【戰術清算】用消音 USP 連爆 5 個標靶！', 5);
+    } else {
+      this.hud.showToast(`已啟動【${runtime.spec.titleZh}】！跟隨雷達金色光標行動。`, 4.5);
+    }
+  }
+
+  private handleSwitchProtagonist(targetId: ProtagonistId): void {
+    if (this.interiors.isInside()) {
+      const ret = this.interiors.exit();
+      this.regions.setExteriorVisible(true);
+      const cur = this.protagonists.getActive();
+      cur.x = ret.x;
+      cur.y = ret.y;
+      cur.z = ret.z;
+    }
+
+    const fromPos = new THREE.Vector3(
+      this.protagonists.getActive().x,
+      this.protagonists.getActive().y,
+      this.protagonists.getActive().z
+    );
+    const sw = this.protagonists.switchTo(targetId);
+    if (!sw.changed) return;
+
+    this.activeVehicle = null;
+    this.ridingStealthTransit = null;
+    this.wanted.clearAll(false);
+
+    if (sw.regionChanged) {
+      this.loadRegionForProtagonist(sw.next);
+    }
+
+    this.cameraCtrl.triggerSwitchZoom(
+      fromPos,
+      new THREE.Vector3(sw.next.x, sw.next.y, sw.next.z)
+    );
+    this.audio.playChime(620, 0.16);
+    this.hud.showToast(
+      `已切換至【${sw.next.nameZh}（${sw.next.titleZh}）】・專屬特技：【${sw.next.abilityNameZh}】`,
+      4
+    );
+    this.persistSave();
+  }
+
+  private handlePlayerWasted(): void {
+    const p = this.protagonists.getActive();
+    this.activeVehicle = null;
+    this.activeFightClub = false;
+    this.combat.clearHostiles();
+    this.missions.cancelAsFailed();
+    this.wanted.clearAll(false);
+    this.economy.spendFunds('HKD', ECONOMY_COSTS.HOSPITAL_FEE_HKD);
+    p.hp = p.maxHp;
+    if (p.regionId === 'hk-macau') {
+      p.x = 1120;
+      p.y = 0;
+      p.z = -3800;
+    } else {
+      p.x = 110;
+      p.y = 0;
+      p.z = 180;
+    }
+    this.hud.showStatusBanner('wasted');
+  }
+
+  private handlePlayerBusted(): void {
+    const p = this.protagonists.getActive();
+    this.activeVehicle = null;
+    this.combat.clearHostiles();
+    this.missions.cancelAsFailed();
+    this.wanted.clearAll(false);
+    p.hp = p.maxHp;
+    this.economy.wallet.dirtyCashHKD = 0;
+    if (p.regionId === 'hk-macau') {
+      p.x = 1120;
+      p.y = 0;
+      p.z = -3800;
+    }
+
+    const otherId: ProtagonistId = p.id === 'kit' ? 'fai' : 'kit';
+    const otherName = this.protagonists.getState(otherId).nameZh;
+    this.hud.showStatusBanner(
+      'busted',
+      '被押送瑪嘉烈羈留病房，未洗黑錢已被沒收！可自行撬鎖脫身或即刻切換隊友接手。',
+      [
+        { label: `切換至 ${otherName} 展開行動`, onClick: () => this.handleSwitchProtagonist(otherId) },
+        { label: '撬鎖離院繼續', onClick: () => this.hud.showToast('成功撬開羈留室門鎖溜出醫院！', 3.5) },
+      ]
+    );
+  }
+
+  private handlePhoneCall(accept: boolean): void {
+    const res = this.phone.resolveCall(accept);
+    if (!res.call) return;
+    if (res.acceptedContract && res.call.missionId) {
+      this.launchMission(res.call.missionId, false);
+    } else if (accept) {
+      this.hud.showToast('只係詐騙／推銷電話，順手收線！', 2.5);
+    }
+  }
+
+  private openSettings(): void {
+    this.hud.openSettingsModal({
+      quality: this.saveState.quality,
+      weather: this.weather.getWeather(),
+      timeOfDay: this.weather.getTimeOfDay(),
+      touchEnabled: this.input.shouldShowTouchHUD(),
+    });
+  }
+
+  private setQuality(q: QualityPreset): void {
+    this.saveState.quality = q;
+    this.applyRendererSize();
+    this.weather.setQuality(q);
+    const activeReg = this.regions.getActiveRegion();
+    if (activeReg instanceof HKMacauRegion) {
+      activeReg.setStreamQualityRadius(q === 'low' ? 1 : 2);
+    }
+    this.hud.showToast(`畫質已切換至：${q.toUpperCase()}`, 2.2);
+    this.persistSave();
+  }
+
+  private setWeather(w: WeatherMode): void {
+    this.saveState.weather = w;
+    this.weather.setWeather(w, this.saveState.quality);
+    const prof = this.weather.getProfile();
+    this.hud.showToast(
+      `天氣切換：${prof.labelZh}（抓地力 ${prof.grip}${prof.saiVanLowerDeckOnly ? '｜西灣大橋下層開放' : ''}）`,
+      3.5
+    );
+    this.persistSave();
+  }
+
+  private persistSave(): void {
+    const activeM = this.missions.getActive();
+    this.saveState = {
+      ...this.saveState,
+      activeProtagonist: this.protagonists.getActiveId(),
+      protagonists: this.protagonists.getAllStates(),
+      wallet: this.economy.wallet,
+      weather: this.weather.getWeather(),
+      timeOfDay: this.weather.getTimeOfDay(),
+      completedMissions: this.missions.getCompletedIds(),
+      activeMissionId: activeM ? activeM.spec.id : null,
+      activeMissionStep: activeM ? activeM.stepIndex : 0,
+    };
+    SaveSystem.save(this.saveState);
+  }
+}
