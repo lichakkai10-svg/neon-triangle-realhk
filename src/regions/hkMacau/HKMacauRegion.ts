@@ -49,6 +49,7 @@ export class HKMacauRegion implements IRegionDefinition {
 
   private textures: PBRTextureFactory;
   private hkStreamer: RealHKGridStreamer | null = null;
+  private macauStreamer: RealHKGridStreamer | null = null;
   private waterMesh: THREE.Mesh | null = null;
   private macauGroup: THREE.Group | null = null;
   private saiVanUpperBarrier: THREE.Mesh | null = null;
@@ -74,49 +75,67 @@ export class HKMacauRegion implements IRegionDefinition {
   build(sceneRoot: THREE.Group, collisions: CollisionWorld): void {
     this.buildDynamicHarbourWater(sceneRoot);
 
-    // Initialize 1:1 Real Hong Kong Open-Data Spatial Grid Streamer (1,983 binary chunks)
-    this.hkStreamer = new RealHKGridStreamer(sceneRoot, collisions, this.textures);
+    // 1. 1:1 Real Hong Kong Open-Data Spatial Grid Streamer (LandsD CSDI + Transport Dept)
+    this.hkStreamer = new RealHKGridStreamer(sceneRoot, collisions, this.textures, './hk-grid', 'hk');
     void this.hkStreamer.init();
 
-    // Build ALL of Macau (Peninsula, Guia, Sai Van dual-deck, Taipa/Cotai, Coloane) at west HZMB
+    // 2. 1:1 Real Macau OpenStreetMap Spatial Grid Streamer (Peninsula, Guia, Taipa, Cotai, Coloane)
+    this.macauStreamer = new RealHKGridStreamer(sceneRoot, collisions, this.textures, './macau-grid', 'macau');
+    void this.macauStreamer.init();
+
+    // 3. Macau Hero Landmarks (Ruins of St. Paul's, Macau Tower, Lotus Casino, HZMB & Sai Van Dual-Deck)
     this.buildMacauTerritory(sceneRoot, collisions);
 
-    // Iconic slow-stealth HK Tram & Star Ferry + Interactive Zone Beacons
+    // 4. Physical 3D Hong Kong MTR Station Entrance Kiosks + Iconic Central BOC X-Bracing Spire
+    this.buildMTREntrancesAndHeroSpire(sceneRoot);
+
+    // 5. Iconic slow-stealth HK Tram & Star Ferry + Subtle Curb Zone Markers
     this.buildSlowStealthTransit(sceneRoot);
     this.buildZoneMarkers(sceneRoot);
   }
 
   streamAround(playerX: number, playerZ: number): void {
-    // Snap ocean plane near player so 60km x 45km water stays crisp with 1 draw call
     if (this.waterMesh) {
       const snapX = Math.round(playerX / 400) * 400;
       const snapZ = Math.round(playerZ / 400) * 400;
       this.waterMesh.position.set(snapX, -3.2, snapZ);
     }
 
-    // Distance-cull Macau group when player is in Hong Kong (saves draw calls!)
+    const inMacauArea = playerX < MACAU_OFFSET_X + 3600;
     if (this.macauGroup) {
-      const inMacauArea = playerX < MACAU_OFFSET_X + 3200;
       this.macauGroup.visible = inMacauArea;
     }
 
-    // Stream real 1:1 Hong Kong binary chunks around player
-    this.hkStreamer?.update(playerX, playerZ);
+    if (inMacauArea) {
+      this.macauStreamer?.update(playerX, playerZ);
+    } else {
+      this.hkStreamer?.update(playerX, playerZ);
+    }
   }
 
   setStreamQualityRadius(radius: number): void {
     this.hkStreamer?.setStreamRadius(radius);
+    this.macauStreamer?.setStreamRadius(radius);
   }
 
   getNearestStreet(x: number, z: number): { nameZh: string; nameEn: string } | null {
+    if (x < MACAU_OFFSET_X + 3600) {
+      return this.macauStreamer?.getNearestStreet(x, z) ?? null;
+    }
     return this.hkStreamer?.getNearestStreet(x, z) ?? null;
   }
 
   getNearestLandmark(x: number, z: number): StreamedLandmark | null {
+    if (x < MACAU_OFFSET_X + 3600) {
+      return this.macauStreamer?.getNearestLandmark(x, z) ?? null;
+    }
     return this.hkStreamer?.getNearestLandmark(x, z) ?? null;
   }
 
   getNearbyRealRoads(x: number, z: number): StreamedRoad[] {
+    if (x < MACAU_OFFSET_X + 3600) {
+      return this.macauStreamer?.getNearbyRoads(x, z) ?? [];
+    }
     return this.hkStreamer?.getNearbyRoads(x, z) ?? [];
   }
 
@@ -394,6 +413,86 @@ export class HKMacauRegion implements IRegionDefinition {
     mGroup.add(this.fountainParticles);
   }
 
+  private buildMTREntrancesAndHeroSpire(root: THREE.Group): void {
+    // Physical 3D Hong Kong MTR Station Entrance Kiosks (batched into 3 draw calls total!)
+    const mtrZones = this.interactiveZones.filter((z) => z.kind === 'mtr');
+    const canopyGeo = new THREE.BoxGeometry(8.5, 1.1, 4.4);
+    const glassGeo = new THREE.BoxGeometry(7.8, 3.2, 3.8);
+    const fasciaGeo = new THREE.BoxGeometry(8.7, 0.52, 4.55);
+
+    const canopyMat = new THREE.MeshStandardMaterial({ color: '#c8d2de', metalness: 0.72, roughness: 0.28 });
+    const glassMat = new THREE.MeshStandardMaterial({
+      color: '#1b3048',
+      roughness: 0.16,
+      metalness: 0.35,
+      transparent: true,
+      opacity: 0.72,
+    });
+    const fasciaMat = new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      emissive: '#e2231a',
+      emissiveIntensity: 1.45,
+      roughness: 0.25,
+    });
+
+    const canopyInst = new THREE.InstancedMesh(canopyGeo, canopyMat, mtrZones.length);
+    const glassInst = new THREE.InstancedMesh(glassGeo, glassMat, mtrZones.length);
+    const fasciaInst = new THREE.InstancedMesh(fasciaGeo, fasciaMat, mtrZones.length);
+    const dummy = new THREE.Object3D();
+    const col = new THREE.Color();
+
+    mtrZones.forEach((z, idx) => {
+      // Offset kiosk slightly beside the road curb so it never blocks cars!
+      const kx = z.x + 8.5;
+      const kz = z.z + 6.5;
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.set(1, 1, 1);
+
+      dummy.position.set(kx, 1.6, kz);
+      dummy.updateMatrix();
+      glassInst.setMatrixAt(idx, dummy.matrix);
+
+      dummy.position.set(kx, 3.65, kz);
+      dummy.updateMatrix();
+      canopyInst.setMatrixAt(idx, dummy.matrix);
+
+      dummy.position.set(kx, 3.95, kz);
+      dummy.updateMatrix();
+      fasciaInst.setMatrixAt(idx, dummy.matrix);
+
+      const lineHex = z.id.includes('shatin')
+        ? '#53b7e8'
+        : z.id.includes('tuenmun') || z.id.includes('yuenlong')
+          ? '#923011'
+          : z.id.includes('airport')
+            ? '#00888a'
+            : z.id.includes('hzmb')
+              ? '#f7941d'
+              : '#e2231a';
+      col.set(lineHex);
+      fasciaInst.setColorAt(idx, col);
+    });
+    canopyInst.instanceMatrix.needsUpdate = true;
+    glassInst.instanceMatrix.needsUpdate = true;
+    fasciaInst.instanceMatrix.needsUpdate = true;
+    if (fasciaInst.instanceColor) fasciaInst.instanceColor.needsUpdate = true;
+    root.add(canopyInst, glassInst, fasciaInst);
+
+    // Iconic glowing twin rooftop antennas atop Bank of China Tower (190, 303m, 300)
+    const spireMat = new THREE.MeshStandardMaterial({
+      color: '#dce8f6',
+      emissive: '#78d4ff',
+      emissiveIntensity: 1.5,
+      metalness: 0.7,
+      roughness: 0.25,
+    });
+    for (const ox of [-7, 7]) {
+      const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.9, 64, 8), spireMat);
+      mast.position.set(190 + ox, 335, 300);
+      root.add(mast);
+    }
+  }
+
   private buildSlowStealthTransit(root: THREE.Group): void {
     // Double-decker HK Tram ("叮叮") gliding along real Des Voeux Rd Central / Chater Rd corridor
     const tram = new THREE.Group();
@@ -512,6 +611,8 @@ export class HKMacauRegion implements IRegionDefinition {
   dispose(): void {
     this.hkStreamer?.dispose();
     this.hkStreamer = null;
+    this.macauStreamer?.dispose();
+    this.macauStreamer = null;
     this.waterMesh = null;
     this.macauGroup = null;
     this.saiVanUpperBarrier = null;

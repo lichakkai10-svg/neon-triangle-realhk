@@ -380,31 +380,52 @@ export function buildVehicleMesh(spec: VehicleSpec, colorOverride?: string): Bui
         bodyGroup.add(pipe);
       }
 
-      // Cyan underglow + twin volumetric headlight beam cones
-      underglowMat = new THREE.MeshBasicMaterial({
-        color: '#19e2ff',
-        transparent: true,
-        opacity: 0.46,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      });
-      const glowPlane = new THREE.Mesh(new THREE.PlaneGeometry(W * 1.24, L * 1.04), underglowMat);
-      glowPlane.rotation.x = -Math.PI / 2;
-      glowPlane.position.set(0, 0.07, 0);
-      bodyGroup.add(glowPlane);
+      // Feathered radial cyan underglow + ground-projected headlight beam pool (no hard rectangle or floating grey cone!)
+      const createRadialLightTex = (inner: string, mid: string) => {
+        if (typeof document === 'undefined') return null;
+        const c = document.createElement('canvas');
+        c.width = 128;
+        c.height = 128;
+        const ctx = c.getContext('2d');
+        if (ctx) {
+          const g = ctx.createRadialGradient(64, 64, 4, 64, 64, 62);
+          g.addColorStop(0, inner);
+          g.addColorStop(0.5, mid);
+          g.addColorStop(1, 'rgba(0,0,0,0)');
+          ctx.fillStyle = g;
+          ctx.fillRect(0, 0, 128, 128);
+        }
+        const tex = new THREE.CanvasTexture(c);
+        tex.colorSpace = THREE.SRGBColorSpace;
+        return tex;
+      };
 
-      const coneGeo = new THREE.ConeGeometry(2.8, 14, 16, 1, true);
-      coneGeo.rotateX(-Math.PI / 2);
-      const coneMat = new THREE.MeshBasicMaterial({
-        color: '#dff2ff',
+      underglowMat = new THREE.MeshBasicMaterial({
+        map: createRadialLightTex('rgba(25, 226, 255, 0.55)', 'rgba(25, 226, 255, 0.16)'),
         transparent: true,
-        opacity: 0.13,
+        opacity: 0.72,
         side: THREE.DoubleSide,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       });
-      headlightCone = new THREE.Mesh(coneGeo, coneMat);
-      headlightCone.position.set(0, 0.56, halfL + 7.0);
+      const glowPlane = new THREE.Mesh(new THREE.PlaneGeometry(W * 1.45, L * 1.18), underglowMat);
+      glowPlane.rotation.x = -Math.PI / 2;
+      glowPlane.position.set(0, 0.08, 0);
+      glowPlane.userData.keepWithGLB = true;
+      bodyGroup.add(glowPlane);
+
+      const beamMat = new THREE.MeshBasicMaterial({
+        map: createRadialLightTex('rgba(245, 250, 255, 0.42)', 'rgba(210, 235, 255, 0.12)'),
+        transparent: true,
+        opacity: 0.55,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      headlightCone = new THREE.Mesh(new THREE.PlaneGeometry(4.6, 13.5), beamMat);
+      headlightCone.rotation.x = -Math.PI / 2;
+      headlightCone.position.set(0, 0.13, halfL + 6.4);
+      headlightCone.userData.keepWithGLB = true;
       bodyGroup.add(headlightCone);
     } else {
       // Standard sleek LED taillights

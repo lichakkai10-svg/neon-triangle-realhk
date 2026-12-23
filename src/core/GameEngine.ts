@@ -23,7 +23,7 @@ import { CameraController } from '../camera/CameraController';
 import { InputManager } from '../input/InputManager';
 import { RegionManager } from '../regions/RegionManager';
 import { HKMacauRegion } from '../regions/hkMacau/HKMacauRegion';
-import { TaiwanRegion } from '../regions/taiwan/TaiwanRegion';
+import { TAIWAN_SEVEN_CITIES, TaiwanRegion } from '../regions/taiwan/TaiwanRegion';
 import {
   buildProtagonistMesh,
   ProtagonistSystem,
@@ -109,20 +109,20 @@ export class GameEngine {
     this.assets = new AssetRegistry();
     void this.assets.init();
 
-    // 2. Build rich Hong Kong rainy-night PMREM environment map for clearcoat car & wet road reflections
+    // 2. Build realistic Hong Kong dusk/night PMREM sky environment map (zero screaming pink/cyan walls!)
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     const envScene = new THREE.Scene();
-    envScene.background = new THREE.Color('#182232');
+    envScene.background = new THREE.Color('#283446');
     const addStrip = (x: number, y: number, z: number, sx: number, sy: number, sz: number, col: string) => {
       const m = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), new THREE.MeshBasicMaterial({ color: col }));
       m.position.set(x, y, z);
       envScene.add(m);
     };
-    addStrip(0, 14, 0, 26, 2, 26, '#ffe0a6'); // Overhead warm sodium glow
-    addStrip(18, 3, 4, 2, 12, 18, '#26e4ff'); // Cool cyan neon reflections
-    addStrip(-18, 4, -4, 2, 10, 18, '#ff3b6b'); // Crimson HK neon reflections
-    addStrip(0, 5, 18, 22, 6, 2, '#ffd066'); // Golden Macau/Central tower shimmer
-    this.scene.environment = pmrem.fromScene(envScene, 0.04).texture;
+    addStrip(0, 16, 0, 32, 2, 32, '#8fa8c8'); // Soft overcast/dusk sky dome zenith
+    addStrip(20, 4, 0, 2, 10, 28, '#5a6e88'); // Cool harbour mist reflection
+    addStrip(-20, 5, 0, 2, 10, 28, '#c29b78'); // Subtle warm western dusk horizon
+    addStrip(0, -10, 0, 34, 2, 34, '#242b34'); // Ground asphalt bounce
+    this.scene.environment = pmrem.fromScene(envScene, 0.06).texture;
     pmrem.dispose();
 
     // 3. Instantiate Core Subsystems
@@ -339,8 +339,8 @@ export class GameEngine {
       return;
     }
 
-    // Stream real 1:1 Hong Kong open-data spatial chunks around active protagonist
-    if (region instanceof HKMacauRegion) {
+    // Stream real 1:1 open-data spatial chunks (Hong Kong, Macau, or Taiwan 7 Cities)
+    if (region instanceof HKMacauRegion || region instanceof TaiwanRegion) {
       region.streamAround(p.x, p.z);
     }
 
@@ -382,10 +382,11 @@ export class GameEngine {
     // Render HDR bloom frame & sample 3D scene Draw Calls telemetry
     const drawCalls = this.renderSceneFrame();
 
-    // Update Minimap & HUD with real streamed Hong Kong streets & LandsD landmarks
+    // Update Minimap & HUD with real streamed HK / Macau / Taiwan streets & landmarks
     const district = region.getDistrictAt(p.x, p.z);
-    const realStreet = region instanceof HKMacauRegion ? region.getNearestStreet(p.x, p.z) : null;
-    const realLandmark = region instanceof HKMacauRegion ? region.getNearestLandmark(p.x, p.z) : null;
+    const hasStreamer = region instanceof HKMacauRegion || region instanceof TaiwanRegion;
+    const realStreet = hasStreamer ? region.getNearestStreet(p.x, p.z) : null;
+    const realLandmark = hasStreamer ? region.getNearestLandmark(p.x, p.z) : null;
     const activeMission = this.missions.getActive();
     const wp = activeMission ? activeMission.spec.waypoints[activeMission.stepIndex] : null;
     const veh = this.activeVehicle;
@@ -397,7 +398,7 @@ export class GameEngine {
         playerZ: p.z,
         playerYaw: veh ? veh.state.yaw : this.cameraCtrl.getWalkCameraYaw(),
         roadNodes: region.roadNodes,
-        realRoads: region instanceof HKMacauRegion ? region.getNearbyRealRoads(p.x, p.z) : undefined,
+        realRoads: hasStreamer ? region.getNearbyRealRoads(p.x, p.z) : undefined,
         zones: region.interactiveZones,
         police: this.vehicles.getPoliceVehicles(),
         waypoint: wp,
@@ -1004,12 +1005,27 @@ export class GameEngine {
 
     switch (z.kind) {
       case 'mtr':
-        this.hud.openMTRModal(
-          this.mtr.getStations(),
-          z.id,
-          this.wanted.getStars(),
-          this.mtr.getTunnelHideoutCost()
-        );
+        if (this.regions.getActiveRegion().id === 'taiwan') {
+          const hsrStations = TAIWAN_SEVEN_CITIES.map((c) => ({
+            id: `tw_hsr_${c.id}`,
+            nameZh: `高鐵${c.nameZh}`,
+            nameEn: c.nameEn,
+            lineColor: '#f37021',
+            lineZh: `${c.regionGroup}・OSM 實景`,
+            x: c.spawnX,
+            z: c.spawnZ,
+            fareHKD: 25,
+            hasMaintenanceTunnel: false,
+          }));
+          this.hud.openMTRModal(hsrStations, z.id, this.wanted.getStars(), 0);
+        } else {
+          this.hud.openMTRModal(
+            this.mtr.getStations(),
+            z.id,
+            this.wanted.getStars(),
+            this.mtr.getTunnelHideoutCost()
+          );
+        }
         break;
       case 'garage':
         if (!this.activeVehicle) {
@@ -1260,6 +1276,27 @@ export class GameEngine {
   }
 
   private travelMTR(stationId: string): void {
+    if (stationId.startsWith('tw_hsr_')) {
+      const cid = stationId.replace('tw_hsr_', '');
+      const city = TAIWAN_SEVEN_CITIES.find((c) => c.id === cid);
+      if (!city) return;
+      if (!this.economy.spendFunds('TWD', 250)) {
+        this.hud.showToast('台幣不足 NT$250 高鐵車資。', 2.5);
+        return;
+      }
+      const p = this.protagonists.getActive();
+      this.activeVehicle = null;
+      this.ridingStealthTransit = null;
+      p.x = city.spawnX;
+      p.y = 0;
+      p.z = city.spawnZ;
+      this.cameraCtrl.snapTo({ x: p.x, y: p.y, z: p.z, yaw: p.yaw, mode: 'onFoot' });
+      this.audio.playChime(740, 0.22);
+      this.hud.showToast(`高鐵直達【${city.nameZh}】實景街區（扣 NT$250）`, 3.5);
+      this.persistSave();
+      return;
+    }
+
     const st = this.mtr.getStationById(stationId);
     if (!st) return;
     if (!this.economy.spendFunds('HKD', st.fareHKD)) {

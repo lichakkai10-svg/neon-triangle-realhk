@@ -1,7 +1,7 @@
 import type { SaveData } from './types';
 import { createInitialProtagonists } from './GameConfig';
 
-const STORAGE_KEY = 'neon_triangle_save_v2_realhk';
+const STORAGE_KEY = 'neon_triangle_save_v3_tri_osm';
 
 export class SaveSystem {
   static createDefault(): SaveData {

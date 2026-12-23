@@ -35,3 +35,11 @@ NEON TRIANGLE (霓虹三角) - ASSET & ATTRIBUTION CREDITS
    - Data is dynamically streamed in 500m x 500m spatial binary chunks (public/hk-grid/)
      under HKSAR Government Open Data Terms and Conditions.
 
+6. Macau & Taiwan 7-City Open Map Data (OpenStreetMap)
+   - Real 1:1 road networks and 3D building footprints/heights for ALL of Macau
+     (Peninsula, Guia, Taipa, Cotai, Coloane) and Taiwan's 7 major metropolitan hubs
+     (Taipei, New Taipei, Taoyuan, Hsinchu Science Park, Taichung, Tainan, Kaohsiung):
+     Map data © OpenStreetMap contributors, licensed under the Open Data Commons
+     Open Database License (ODbL), via Geofabrik extracts.
+
+
