@@ -137,27 +137,87 @@ export class RealHKGridStreamer {
       this.textures.getFacadeMaterial('hk_industrial'),
     ];
     this.roofMat = new THREE.MeshStandardMaterial({
-      color: '#252b34',
-      roughness: 0.88,
-      metalness: 0.12,
+      color: '#343c48',
+      roughness: 0.86,
+      metalness: 0.1,
     });
-    this.roadMat = this.textures.getRoadMaterial('hk_asphalt');
-    this.highwayMat = new THREE.MeshStandardMaterial({
-      color: '#28303b',
-      roughness: 0.24,
-      metalness: 0.22,
-    });
+    this.roadMat = this.createHKRoadMaterial(false);
+    this.highwayMat = this.createHKRoadMaterial(true);
+    // Lighter HK concrete sidewalk pavers so every real road & junction pops crisply!
     this.landMat = new THREE.MeshStandardMaterial({
-      color: '#1f252e',
-      roughness: 0.84,
-      metalness: 0.08,
+      color: '#464e5a',
+      roughness: 0.88,
+      metalness: 0.05,
     });
     this.neonTrimMat = new THREE.MeshStandardMaterial({
       color: '#ffffff',
       emissive: '#3ae8ff',
-      emissiveIntensity: 2.2,
+      emissiveIntensity: 1.85,
       roughness: 0.2,
       vertexColors: true,
+    });
+  }
+
+  private createHKRoadMaterial(isHighway: boolean): THREE.MeshStandardMaterial {
+    if (typeof document === 'undefined') {
+      return new THREE.MeshStandardMaterial({ color: '#1f242c', roughness: 0.55 });
+    }
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 256;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      // Dark Hong Kong asphalt base
+      ctx.fillStyle = isHighway ? '#1c2129' : '#232933';
+      ctx.fillRect(0, 0, 256, 256);
+
+      // Subtle asphalt aggregate grain
+      for (let i = 0; i < 420; i++) {
+        const gx = (i * 73) % 256;
+        const gy = (i * 137) % 256;
+        ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.035)' : 'rgba(0,0,0,0.08)';
+        ctx.fillRect(gx, gy, 2, 2);
+      }
+
+      // Hong Kong kerb edges + iconic Double Yellow Lines (雙黃線)
+      ctx.fillStyle = '#5a6370';
+      ctx.fillRect(0, 0, 8, 256);
+      ctx.fillRect(248, 0, 8, 256);
+
+      ctx.fillStyle = '#e5b82e';
+      ctx.fillRect(11, 0, 3, 256);
+      ctx.fillRect(16, 0, 3, 256);
+      ctx.fillRect(237, 0, 3, 256);
+      ctx.fillRect(242, 0, 3, 256);
+
+      // Crisp white dashed lane markings
+      ctx.fillStyle = 'rgba(242, 246, 252, 0.88)';
+      if (isHighway) {
+        // 4-lane expressway: double solid center + dashed lane dividers
+        ctx.fillRect(124, 0, 3, 256);
+        ctx.fillRect(129, 0, 3, 256);
+        for (let y = 12; y < 256; y += 64) {
+          ctx.fillRect(68, y, 4, 34);
+          ctx.fillRect(184, y, 4, 34);
+        }
+      } else {
+        // 2-lane HK street: white dashed center line
+        for (let y = 16; y < 256; y += 64) {
+          ctx.fillRect(126, y, 4, 34);
+        }
+      }
+    }
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.ClampToEdgeWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.anisotropy = 4;
+
+    return new THREE.MeshStandardMaterial({
+      map: tex,
+      roughness: 0.42,
+      metalness: 0.14,
     });
   }
 

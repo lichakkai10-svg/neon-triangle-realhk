@@ -21,6 +21,7 @@ export interface CameraTargetState {
 export class CameraController {
   readonly camera: THREE.PerspectiveCamera;
   private orbitYaw = 0;
+  private freeCamYaw = Math.PI / 2;
   private orbitPitch = 0.14;
   private zoomOffset = 0;
   private currentPos = new THREE.Vector3(242, 14, 52);
@@ -153,6 +154,7 @@ export class CameraController {
 
   addLookDelta(dx: number, dy: number): void {
     this.orbitYaw -= dx * 0.0045;
+    this.freeCamYaw -= dx * 0.0052;
     this.orbitPitch = Math.max(-0.35, Math.min(0.65, this.orbitPitch + dy * 0.0035));
   }
 
@@ -169,6 +171,14 @@ export class CameraController {
     return this.orbitYaw;
   }
 
+  getWalkCameraYaw(): number {
+    return this.freeCamYaw;
+  }
+
+  setWalkCameraYaw(yaw: number): void {
+    this.freeCamYaw = yaw;
+  }
+
   triggerSwitchZoom(from: THREE.Vector3, to: THREE.Vector3): void {
     this.switchFrom.copy(from);
     this.switchTo.copy(to);
@@ -177,7 +187,9 @@ export class CameraController {
   }
 
   snapTo(target: CameraTargetState): void {
-    const desired = CameraController.computeDesiredOffset(target, this.orbitYaw, this.orbitPitch, this.zoomOffset);
+    this.freeCamYaw = target.yaw;
+    this.orbitYaw = 0;
+    const desired = CameraController.computeDesiredOffset(target, 0, this.orbitPitch, this.zoomOffset);
     this.currentPos.copy(desired.pos);
     this.currentLook.copy(desired.look);
     this.camera.position.copy(this.currentPos);
@@ -210,12 +222,25 @@ export class CameraController {
       return;
     }
 
-    // Gentle auto-recenter behind car while driving fast
-    if (target.mode === 'driving' && (target.speedKmh ?? 0) > 15) {
-      this.orbitYaw *= Math.max(0, 1 - dt * 1.4);
+    // Gentle auto-recenter behind car while driving fast; sync freeCamYaw to vehicle
+    if (target.mode === 'driving') {
+      this.freeCamYaw = target.yaw + this.orbitYaw;
+      if ((target.speedKmh ?? 0) > 15) {
+        this.orbitYaw *= Math.max(0, 1 - dt * 1.4);
+      }
     }
 
-    const desired = CameraController.computeDesiredOffset(target, this.orbitYaw, this.orbitPitch, this.zoomOffset);
+    // Decouple on-foot/interior/aiming camera yaw from character facing so walking never spins camera!
+    const useFreeCam = target.mode === 'onFoot' || target.mode === 'interior' || target.mode === 'aiming';
+    const effectiveTarget = useFreeCam ? { ...target, yaw: this.freeCamYaw } : target;
+    const effectiveOrbit = useFreeCam ? 0 : this.orbitYaw;
+
+    const desired = CameraController.computeDesiredOffset(
+      effectiveTarget,
+      effectiveOrbit,
+      this.orbitPitch,
+      this.zoomOffset
+    );
     const lerpFactor = 1 - Math.exp(-(target.mode === 'hood' ? 28 : 8.5) * dt);
 
     this.currentPos.lerp(desired.pos, lerpFactor);

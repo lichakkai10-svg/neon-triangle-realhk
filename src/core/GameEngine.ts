@@ -395,7 +395,7 @@ export class GameEngine {
       {
         playerX: p.x,
         playerZ: p.z,
-        playerYaw: veh ? veh.state.yaw : p.yaw,
+        playerYaw: veh ? veh.state.yaw : this.cameraCtrl.getWalkCameraYaw(),
         roadNodes: region.roadNodes,
         realRoads: region instanceof HKMacauRegion ? region.getNearbyRealRoads(p.x, p.z) : undefined,
         zones: region.interactiveZones,
@@ -478,16 +478,21 @@ export class GameEngine {
     }
 
     if (this.interiors.isInside()) {
-      // Smooth indoor movement clamped inside 14m x 12m room
+      // Smooth indoor movement relative to camera view
       const speed = 4.6;
-      const moveAngle = p.yaw + this.cameraCtrl.getOrbitYaw();
+      const moveAngle = this.cameraCtrl.getWalkCameraYaw();
       const fwdX = Math.sin(moveAngle);
       const fwdZ = Math.cos(moveAngle);
-      const rX = Math.cos(moveAngle);
-      const rZ = -Math.sin(moveAngle);
-      p.x = Math.max(-5.8, Math.min(5.8, p.x + (fwdX * snap.moveY + rX * snap.moveX) * speed * dt));
-      p.z = Math.max(-4.6, Math.min(5.2, p.z + (fwdZ * snap.moveY + rZ * snap.moveX) * speed * dt));
+      const rX = -Math.cos(moveAngle);
+      const rZ = Math.sin(moveAngle);
+      const vx = fwdX * snap.moveY + rX * snap.moveX;
+      const vz = fwdZ * snap.moveY + rZ * snap.moveX;
+      p.x = Math.max(-5.8, Math.min(5.8, p.x + vx * speed * dt));
+      p.z = Math.max(-4.6, Math.min(5.2, p.z + vz * speed * dt));
       p.y = 0;
+      if (Math.hypot(vx, vz) > 0.08) {
+        p.yaw = Math.atan2(vx, vz);
+      }
       vis.root.position.set(p.x, 0, p.z);
       vis.root.rotation.y = p.yaw;
       return;
@@ -543,17 +548,21 @@ export class GameEngine {
         }
       }
     } else {
-      // On-foot movement & combat
-      const moveSpeed = snap.sprintOrNos ? 7.6 : 4.8;
+      // On-foot camera-relative movement (true right-handed Y-up basis: right = (-cos, sin))
+      const moveSpeed = snap.sprintOrNos ? 7.8 : 5.2;
       const moveMag = Math.hypot(snap.moveX, snap.moveY);
-      if (moveMag > 0.08) {
-        const heading = p.yaw + this.cameraCtrl.getOrbitYaw();
-        const fx = Math.sin(heading);
-        const fz = Math.cos(heading);
-        const rx = Math.cos(heading);
-        const rz = -Math.sin(heading);
-        const vx = (fx * snap.moveY + rx * snap.moveX) / Math.max(1, moveMag);
-        const vz = (fz * snap.moveY + rz * snap.moveX) / Math.max(1, moveMag);
+      const camYaw = this.cameraCtrl.getWalkCameraYaw();
+      if (snap.aim) {
+        p.yaw = camYaw;
+      }
+      if (moveMag > 0.1) {
+        const fx = Math.sin(camYaw);
+        const fz = Math.cos(camYaw);
+        const rx = -Math.cos(camYaw);
+        const rz = Math.sin(camYaw);
+        const norm = Math.max(1, moveMag);
+        const vx = (fx * snap.moveY + rx * snap.moveX) / norm;
+        const vz = (fz * snap.moveY + rz * snap.moveX) / norm;
 
         const nextX = p.x + vx * moveSpeed * dt;
         const nextZ = p.z + vz * moveSpeed * dt;
@@ -563,7 +572,13 @@ export class GameEngine {
           p.x = col.x;
           p.z = col.z;
           p.y = surf.y;
-          p.yaw = Math.atan2(vx, vz);
+          if (!snap.aim) {
+            const targetYaw = Math.atan2(vx, vz);
+            let diff = targetYaw - p.yaw;
+            while (diff > Math.PI) diff -= Math.PI * 2;
+            while (diff < -Math.PI) diff += Math.PI * 2;
+            p.yaw += diff * Math.min(1, dt * 12);
+          }
         }
         this.walkPhase += dt * (snap.sprintOrNos ? 13 : 9);
       }

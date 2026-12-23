@@ -335,52 +335,174 @@ def build_sedan_variant(filename, primary_rgb, roof_rgb, is_police=False):
     export_glb(filename)
 
 
+def loft_ellipse_limb(name, rings, mat, segs=18, subsurf=1):
+    """Lofts a smooth organic anatomical mesh from [(cx, cy, cz, rx, ry), ...] rings."""
+    mesh = bpy.data.meshes.new(name)
+    obj = bpy.data.objects.new(name, mesh)
+    bpy.context.collection.objects.link(obj)
+    bm = bmesh.new()
+    ring_verts = []
+    for cx, cy, cz, rx, ry in rings:
+        verts = []
+        for i in range(segs):
+            a = (i / segs) * math.pi * 2.0
+            verts.append(bm.verts.new((cx + math.cos(a) * rx, cy + math.sin(a) * ry, cz)))
+        ring_verts.append(verts)
+    for r in range(len(ring_verts) - 1):
+        r0, r1 = ring_verts[r], ring_verts[r + 1]
+        for i in range(segs):
+            j = (i + 1) % segs
+            bm.faces.new((r0[i], r0[j], r1[j], r1[i]))
+    # Cap ends
+    bm.faces.new(list(reversed(ring_verts[0])))
+    bm.faces.new(ring_verts[-1])
+    bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
+    bm.to_mesh(mesh)
+    bm.free()
+    obj.data.materials.append(mat)
+    set_smooth(obj)
+    if subsurf > 0:
+        add_subsurf(obj, levels=subsurf)
+    return obj
+
+
 def build_protagonist_glb(filename, jacket_rgb, shirt_rgb, pants_rgb):
     reset_scene()
-    skin = make_mat("Skin", (0.76, 0.54, 0.39), roughness=0.52)
-    jacket = make_mat("Jacket", jacket_rgb, metallic=0.12, roughness=0.48)
-    shirt = make_mat("Shirt", shirt_rgb, roughness=0.72)
-    pants = make_mat("Pants", pants_rgb, roughness=0.68)
-    shoe = make_mat("Shoe", (0.07, 0.08, 0.10), roughness=0.45, clearcoat=0.3)
-    hair = make_mat("Hair", (0.05, 0.05, 0.06), roughness=0.68)
+    skin = make_mat("Skin", (0.76, 0.55, 0.40), roughness=0.50)
+    jacket = make_mat("Jacket", jacket_rgb, metallic=0.14, roughness=0.44, clearcoat=0.15)
+    shirt = make_mat("Shirt", shirt_rgb, roughness=0.68)
+    pants = make_mat("Pants", pants_rgb, roughness=0.65)
+    belt_mat = make_mat("Belt", (0.06, 0.06, 0.07), metallic=0.3, roughness=0.4)
+    shoe = make_mat("Shoe", (0.08, 0.09, 0.11), roughness=0.42, clearcoat=0.35)
+    hair = make_mat("Hair", (0.04, 0.04, 0.05), roughness=0.62)
 
-    # Smooth SubD 1.80m sculpted torso + jacket collar + shoulders
-    torso = add_box("Torso", (0, 0, 1.15), (0.44, 0.25, 0.56), jacket, bevel=0.05)
-    add_subsurf(torso, levels=2)
-    add_box("Collar", (0, 0.03, 1.44), (0.24, 0.18, 0.08), jacket, bevel=0.02)
-    add_box("ShirtFront", (0, -0.11, 1.17), (0.16, 0.06, 0.44), shirt, bevel=0.02)
-    add_cylinder("Neck", (0, 0, 1.48), 0.06, 0.12, skin, segs=16)
+    # 1. Athletic tapered human torso + fitted streetwear/tactical jacket (pelvis -> waist -> chest -> sloped shoulders)
+    torso_rings = [
+        (0.0, 0.0, 0.84, 0.165, 0.115),   # Hips / hem
+        (0.0, 0.0, 0.96, 0.155, 0.108),   # Tapered waist
+        (0.0, -0.005, 1.12, 0.178, 0.122), # Ribcage
+        (0.0, -0.008, 1.28, 0.215, 0.132), # Broad athletic chest
+        (0.0, 0.0, 1.38, 0.220, 0.118),   # Upper chest / shoulder line
+        (0.0, 0.004, 1.43, 0.145, 0.092), # Sloped trapezius into neck!
+        (0.0, 0.004, 1.46, 0.078, 0.075), # Jacket collar base
+    ]
+    loft_ellipse_limb("Torso_Jacket", torso_rings, jacket, segs=22, subsurf=1)
 
-    # Sculpted head + jawline + hair volume (top = 1.80m!)
-    bpy.ops.mesh.primitive_uv_sphere_add(segments=24, ring_count=16, radius=0.125, location=(0, 0, 1.64))
-    head = bpy.context.active_object
-    head.scale = (0.90, 0.98, 1.08)
-    bpy.ops.object.transform_apply(scale=True)
-    head.data.materials.append(skin)
-    set_smooth(head)
+    # Raised tailored jacket collar & front undershirt V-panel & leather belt
+    loft_ellipse_limb(
+        "Collar",
+        [(0, 0.01, 1.44, 0.088, 0.084), (0, 0.015, 1.50, 0.082, 0.078)],
+        jacket,
+        segs=18,
+        subsurf=1,
+    )
+    loft_ellipse_limb(
+        "ShirtFront",
+        [
+            (0, -0.085, 0.94, 0.055, 0.036),
+            (0, -0.098, 1.18, 0.068, 0.042),
+            (0, -0.078, 1.40, 0.052, 0.038),
+        ],
+        shirt,
+        segs=14,
+        subsurf=1,
+    )
+    loft_ellipse_limb(
+        "Belt",
+        [(0, 0, 0.87, 0.168, 0.118), (0, 0, 0.91, 0.164, 0.115)],
+        belt_mat,
+        segs=18,
+        subsurf=0,
+    )
 
-    bpy.ops.mesh.primitive_uv_sphere_add(segments=20, ring_count=12, radius=0.132, location=(0, 0.015, 1.67))
-    hair_obj = bpy.context.active_object
-    hair_obj.scale = (0.94, 1.02, 0.92)
-    bpy.ops.object.transform_apply(scale=True)
-    hair_obj.data.materials.append(hair)
-    set_smooth(hair_obj)
+    # 2. Natural neck, sculpted head with jawline & styled Hong Kong hair (exact 1.80m total height!)
+    loft_ellipse_limb(
+        "Neck",
+        [(0, 0.004, 1.44, 0.056, 0.058), (0, 0.002, 1.54, 0.052, 0.054)],
+        skin,
+        segs=16,
+        subsurf=1,
+    )
+    loft_ellipse_limb(
+        "Head",
+        [
+            (0, -0.012, 1.525, 0.058, 0.068), # Chin / jaw
+            (0, -0.008, 1.575, 0.082, 0.096), # Cheeks
+            (0, 0.0, 1.645, 0.092, 0.106),    # Brow / temples
+            (0, 0.006, 1.725, 0.086, 0.098),  # Upper cranium
+            (0, 0.010, 1.775, 0.052, 0.060),  # Crown
+        ],
+        skin,
+        segs=20,
+        subsurf=1,
+    )
+    loft_ellipse_limb(
+        "Hair",
+        [
+            (0, 0.018, 1.62, 0.095, 0.102),
+            (0, 0.014, 1.69, 0.099, 0.110),
+            (0, 0.010, 1.76, 0.086, 0.098),
+            (0, 0.005, 1.80, 0.044, 0.052),
+        ],
+        hair,
+        segs=20,
+        subsurf=1,
+    )
 
-    # Sculpted trousers, legs & sneakers
-    for sx in (-0.115, 0.115):
-        leg = add_box(f"Leg_{sx}", (sx, 0, 0.48), (0.17, 0.19, 0.78), pants, bevel=0.03)
-        add_subsurf(leg, levels=2)
-        sh = add_box(f"Shoe_{sx}", (sx, -0.05, 0.06), (0.14, 0.28, 0.11), shoe, bevel=0.03)
-        add_subsurf(sh, levels=1)
+    # 3. Seamless organic arms (deltoid joined directly into torso -> tapered bicep -> relaxed elbow bend -> cuff -> hand)
+    for side in (-1, 1):
+        arm_rings = [
+            (side * 0.185, 0.005, 1.36, 0.068, 0.068), # Deltoid socket tucked into shoulder!
+            (side * 0.228, 0.005, 1.28, 0.058, 0.060), # Upper deltoid
+            (side * 0.242, 0.008, 1.15, 0.050, 0.052), # Bicep
+            (side * 0.248, 0.014, 1.03, 0.045, 0.047), # Natural slight elbow bend back
+            (side * 0.244, -0.010, 0.90, 0.041, 0.042), # Forearm angled slightly forward
+            (side * 0.238, -0.024, 0.83, 0.036, 0.036), # Jacket sleeve cuff
+        ]
+        loft_ellipse_limb(f"Arm_{side}", arm_rings, jacket, segs=16, subsurf=1)
+        loft_ellipse_limb(
+            f"Hand_{side}",
+            [
+                (side * 0.236, -0.026, 0.835, 0.030, 0.034),
+                (side * 0.234, -0.034, 0.775, 0.028, 0.040),
+                (side * 0.232, -0.038, 0.735, 0.018, 0.026),
+            ],
+            skin,
+            segs=12,
+            subsurf=1,
+        )
 
-    # Sculpted arms & hands
-    for sx in (-0.28, 0.28):
-        arm = add_box(f"Arm_{sx}", (sx, 0, 1.12), (0.12, 0.13, 0.56), jacket, bevel=0.025)
-        add_subsurf(arm, levels=2)
-        bpy.ops.mesh.primitive_uv_sphere_add(segments=12, ring_count=8, radius=0.048, location=(sx, 0, 0.81))
-        hand = bpy.context.active_object
-        hand.data.materials.append(skin)
-        set_smooth(hand)
+    # 4. Tailored athletic trousers (pelvis -> thigh -> knee -> calf -> ankle) + sculpted sneakers
+    loft_ellipse_limb(
+        "Pelvis",
+        [
+            (0, 0.0, 0.76, 0.158, 0.106),
+            (0, 0.0, 0.86, 0.164, 0.112),
+        ],
+        pants,
+        segs=18,
+        subsurf=1,
+    )
+    for side in (-1, 1):
+        leg_rings = [
+            (side * 0.088, 0.0, 0.82, 0.082, 0.086),   # Upper thigh joined cleanly into pelvis
+            (side * 0.095, -0.004, 0.64, 0.072, 0.076), # Mid thigh
+            (side * 0.098, -0.008, 0.46, 0.060, 0.064), # Knee
+            (side * 0.098, 0.004, 0.28, 0.056, 0.060),  # Calf
+            (side * 0.098, 0.0, 0.11, 0.046, 0.050),    # Ankle hem
+        ]
+        loft_ellipse_limb(f"Leg_{side}", leg_rings, pants, segs=16, subsurf=1)
+        loft_ellipse_limb(
+            f"Shoe_{side}",
+            [
+                (side * 0.098, -0.042, 0.01, 0.056, 0.132),
+                (side * 0.098, -0.044, 0.06, 0.054, 0.125),
+                (side * 0.098, -0.018, 0.11, 0.048, 0.072),
+            ],
+            shoe,
+            segs=14,
+            subsurf=1,
+        )
 
     export_glb(filename)
 

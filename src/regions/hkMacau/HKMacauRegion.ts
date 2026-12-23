@@ -424,7 +424,7 @@ export class HKMacauRegion implements IRegionDefinition {
   }
 
   private buildZoneMarkers(root: THREE.Group): void {
-    const ringGeo = new THREE.RingGeometry(2.4, 3.4, 20);
+    const ringGeo = new THREE.RingGeometry(0.85, 1.18, 20);
     ringGeo.rotateX(-Math.PI / 2);
 
     const colorByKind: Record<string, string> = {
@@ -447,7 +447,8 @@ export class HKMacauRegion implements IRegionDefinition {
       color: '#ffffff',
       side: THREE.DoubleSide,
       transparent: true,
-      opacity: 0.82,
+      opacity: 0.48,
+      depthWrite: false,
     });
     const inst = new THREE.InstancedMesh(ringGeo, mat, this.interactiveZones.length);
     const dummy = new THREE.Object3D();

@@ -247,10 +247,11 @@ export class InputManager {
       (e) => {
         for (let i = 0; i < e.changedTouches.length; i++) {
           const t = e.changedTouches[i];
-          if (this.lookTouchId === null && t.clientX > window.innerWidth * 0.35) {
+          if (this.lookTouchId === null) {
             this.lookTouchId = t.identifier;
             this.lookTouchX = t.clientX;
             this.lookTouchY = t.clientY;
+            break;
           }
         }
       },
@@ -264,14 +265,16 @@ export class InputManager {
         for (let i = 0; i < e.changedTouches.length; i++) {
           const t = e.changedTouches[i];
           if (t.identifier === this.lookTouchId) {
-            this.lookDX += (t.clientX - this.lookTouchX) * 1.4;
-            this.lookDY += (t.clientY - this.lookTouchY) * 1.4;
+            e.preventDefault();
+            this.lookDX += (t.clientX - this.lookTouchX) * 1.35;
+            this.lookDY += (t.clientY - this.lookTouchY) * 1.15;
             this.lookTouchX = t.clientX;
             this.lookTouchY = t.clientY;
+            break;
           }
         }
       },
-      { passive: true }
+      { passive: false }
     );
 
     const endLook = (e: TouchEvent) => {
@@ -281,7 +284,7 @@ export class InputManager {
         }
       }
     };
-    this.canvas.addEventListener('touchend', endLook, { passive: true });
-    this.canvas.addEventListener('touchcancel', endLook, { passive: true });
+    window.addEventListener('touchend', endLook, { passive: true });
+    window.addEventListener('touchcancel', endLook, { passive: true });
   }
 }

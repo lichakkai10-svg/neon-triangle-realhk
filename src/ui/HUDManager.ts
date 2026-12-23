@@ -701,31 +701,52 @@ export class HUDManager {
       });
     });
 
-    // Touch action buttons
+    // Touch action buttons (stopPropagation so canvas look-drag never steals button touches)
     const bindHold = (id: string, key: 'fire' | 'aim' | 'handbrake') => {
       const el = document.getElementById(id);
       if (!el) return;
       const down = (e: Event) => {
         e.preventDefault();
+        e.stopPropagation();
         this.input.setTouchButton(key, true);
         if (key === 'fire') this.input.setTouchButton('handbrake', true);
       };
       const up = (e: Event) => {
         e.preventDefault();
+        e.stopPropagation();
         this.input.setTouchButton(key, false);
         if (key === 'fire') this.input.setTouchButton('handbrake', false);
       };
       el.addEventListener('touchstart', down, { passive: false });
       el.addEventListener('touchend', up, { passive: false });
+      el.addEventListener('touchcancel', up, { passive: false });
       el.addEventListener('mousedown', down);
       el.addEventListener('mouseup', up);
     };
 
     bindHold('tbtn-fire', 'fire');
     bindHold('tbtn-aim', 'aim');
-    document.getElementById('tbtn-enter')?.addEventListener('click', () => this.input.triggerAction('enterExit'));
-    document.getElementById('tbtn-interact')?.addEventListener('click', () => this.input.triggerAction('interact'));
-    document.getElementById('tbtn-ability')?.addEventListener('click', () => this.input.triggerAction('ability'));
+
+    const bindTap = (id: string, action: 'enterExit' | 'interact' | 'ability') => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      el.addEventListener(
+        'touchstart',
+        (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          this.input.triggerAction(action);
+        },
+        { passive: false }
+      );
+      el.addEventListener('click', (e) => {
+        e.stopPropagation();
+        this.input.triggerAction(action);
+      });
+    };
+    bindTap('tbtn-enter', 'enterExit');
+    bindTap('tbtn-interact', 'interact');
+    bindTap('tbtn-ability', 'ability');
   }
 
   private bindTouchJoystick(): void {
@@ -733,55 +754,102 @@ export class HUDManager {
     const knob = document.getElementById('touch-knob');
     if (!pad || !knob) return;
 
-    let activeId: number | null = null;
-    const maxR = 40;
+    let activeTouchId: number | null = null;
+    let mouseDragging = false;
+    let originX = 0;
+    let originY = 0;
+    const maxR = 44;
+    const deadzone = 0.12;
 
     const updateStick = (clientX: number, clientY: number) => {
-      const rect = pad.getBoundingClientRect();
-      const cx = rect.left + rect.width / 2;
-      const cy = rect.top + rect.height / 2;
-      let dx = clientX - cx;
-      let dy = clientY - cy;
+      let dx = clientX - originX;
+      let dy = clientY - originY;
       const d = Math.hypot(dx, dy);
       if (d > maxR) {
         dx = (dx / d) * maxR;
         dy = (dy / d) * maxR;
       }
-      knob.style.transform = `translate(${dx}px, ${dy}px)`;
-      this.input.setVirtualJoystick(dx / maxR, -dy / maxR);
+      knob.style.transform = `translate3d(${dx}px, ${dy}px, 0)`;
+
+      const nx = dx / maxR;
+      const ny = -dy / maxR;
+      const mag = Math.hypot(nx, ny);
+      if (mag < deadzone) {
+        this.input.setVirtualJoystick(0, 0);
+      } else {
+        const scaled = (mag - deadzone) / (1 - deadzone);
+        this.input.setVirtualJoystick((nx / mag) * scaled, (ny / mag) * scaled);
+      }
+    };
+
+    const resetStick = () => {
+      activeTouchId = null;
+      mouseDragging = false;
+      knob.style.transform = 'translate3d(0px, 0px, 0)';
+      this.input.setVirtualJoystick(0, 0);
     };
 
     pad.addEventListener(
       'touchstart',
       (e) => {
         e.preventDefault();
+        e.stopPropagation();
+        if (activeTouchId !== null) return;
         const t = e.changedTouches[0];
-        activeId = t.identifier;
+        if (!t) return;
+        activeTouchId = t.identifier;
+        const rect = pad.getBoundingClientRect();
+        originX = rect.left + rect.width / 2;
+        originY = rect.top + rect.height / 2;
         updateStick(t.clientX, t.clientY);
       },
       { passive: false }
     );
 
-    pad.addEventListener(
+    // Track move & end on window so dragging thumb outside circle or lifting another finger never breaks control!
+    window.addEventListener(
       'touchmove',
       (e) => {
-        e.preventDefault();
+        if (activeTouchId === null) return;
         for (let i = 0; i < e.changedTouches.length; i++) {
           const t = e.changedTouches[i];
-          if (t.identifier === activeId) {
+          if (t.identifier === activeTouchId) {
+            e.preventDefault();
             updateStick(t.clientX, t.clientY);
+            break;
           }
         }
       },
       { passive: false }
     );
 
-    const resetStick = () => {
-      activeId = null;
-      knob.style.transform = 'translate(0px, 0px)';
-      this.input.setVirtualJoystick(0, 0);
+    const onTouchRelease = (e: TouchEvent) => {
+      if (activeTouchId === null) return;
+      for (let i = 0; i < e.changedTouches.length; i++) {
+        if (e.changedTouches[i].identifier === activeTouchId) {
+          resetStick();
+          break;
+        }
+      }
     };
-    pad.addEventListener('touchend', resetStick);
-    pad.addEventListener('touchcancel', resetStick);
+    window.addEventListener('touchend', onTouchRelease, { passive: true });
+    window.addEventListener('touchcancel', onTouchRelease, { passive: true });
+
+    // Desktop mouse fallback when testing Touch HUD on PC
+    pad.addEventListener('mousedown', (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      mouseDragging = true;
+      const rect = pad.getBoundingClientRect();
+      originX = rect.left + rect.width / 2;
+      originY = rect.top + rect.height / 2;
+      updateStick(e.clientX, e.clientY);
+    });
+    window.addEventListener('mousemove', (e) => {
+      if (mouseDragging) updateStick(e.clientX, e.clientY);
+    });
+    window.addEventListener('mouseup', () => {
+      if (mouseDragging) resetStick();
+    });
   }
 }

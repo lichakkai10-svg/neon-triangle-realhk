@@ -621,30 +621,38 @@ button:active {
 
 .touch-joystick {
   pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
   position: absolute;
-  bottom: calc(var(--safe-b) + 160px);
+  bottom: calc(var(--safe-b) + 164px);
   left: calc(var(--safe-l) + 14px);
-  width: 116px;
-  height: 116px;
+  width: 124px;
+  height: 124px;
   border-radius: 50%;
-  background: rgba(20, 28, 40, 0.42);
-  border: 2px solid rgba(255, 255, 255, 0.25);
+  background: rgba(16, 24, 36, 0.48);
+  border: 2px solid rgba(255, 255, 255, 0.34);
+  box-shadow: 0 4px 18px rgba(0, 0, 0, 0.38);
   display: flex;
   align-items: center;
   justify-content: center;
 }
 
 .touch-knob {
-  width: 46px;
-  height: 46px;
+  pointer-events: none;
+  width: 48px;
+  height: 48px;
   border-radius: 50%;
-  background: rgba(242, 190, 66, 0.82);
+  background: radial-gradient(circle at 35% 35%, #ffe07d, #e0a420);
+  box-shadow: 0 2px 10px rgba(0, 0, 0, 0.45);
+  will-change: transform;
 }
 
 .touch-actions-right {
   pointer-events: auto;
+  touch-action: none;
   position: absolute;
-  bottom: calc(var(--safe-b) + 128px);
+  bottom: calc(var(--safe-b) + 138px);
   right: calc(var(--safe-r) + 10px);
   display: grid;
   grid-template-columns: repeat(2, 68px);
@@ -652,10 +660,13 @@ button:active {
 }
 
 .tbtn {
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
   border-radius: 10px;
-  background: rgba(16, 23, 34, 0.72);
+  background: rgba(16, 23, 34, 0.76);
   color: #fff;
-  border: 1px solid rgba(255, 255, 255, 0.28);
+  border: 1px solid rgba(255, 255, 255, 0.3);
   font-weight: 700;
   font-size: 12px;
 }
@@ -665,11 +676,34 @@ button:active {
 .tbtn-lg {
   grid-column: span 2;
   height: 54px;
-  background: rgba(185, 36, 47, 0.82);
+  background: rgba(185, 36, 47, 0.86);
   font-size: 14px;
 }
 .tbtn-ability {
-  background: rgba(18, 125, 178, 0.8);
+  background: rgba(18, 125, 178, 0.84);
+}
+
+@media (max-width: 720px) {
+  .radar-shell {
+    width: 112px;
+    height: 112px;
+  }
+  .bars-stack {
+    width: 144px;
+  }
+  .interact-prompt {
+    bottom: calc(var(--safe-b) + 305px);
+    font-size: 12.5px;
+    padding: 6px 12px;
+  }
+  .touch-joystick {
+    bottom: calc(var(--safe-b) + 132px);
+    width: 118px;
+    height: 118px;
+  }
+  .touch-actions-right {
+    bottom: calc(var(--safe-b) + 124px);
+  }
 }
 
 /* Modal & Heartbeat QTE */
