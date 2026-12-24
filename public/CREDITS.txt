@@ -32,11 +32,14 @@ NEON TRIANGLE (霓虹三角) - ASSET & ATTRIBUTION CREDITS
    - 3D Building Footprints, Roof Heights & Bilingual Building Names:
      Provided by the Lands Department, Government of the Hong Kong Special Administrative
      Region via the Common Spatial Data Infrastructure (CSDI Portal, csdi:Building).
-   - 3D Visualisation Map (Individualised Photo-Textured 3D Models for Central, Admiralty,
-     Tsim Sha Tsui & Mong Kok): Provided by the Lands Department, HKSAR Government
-     (3d.map.gov.hk / data.gov.hk), optimized to compact mobile GLB format in public/hk-3d/.
-   - Data is dynamically streamed in 500m x 500m spatial binary chunks (public/hk-grid/)
-     under HKSAR Government Open Data Terms and Conditions.
+   - 3D Spatial Data API & 3D Visualisation Map API (Live Full-Territory Hong Kong Cesium 3D Tiles:
+     3dsd/WGS84/building photo-textured buildings & 3dtiles/f2 oblique aerial photomesh, plus local
+     offline fallback GLBs in public/hk-3d/): Provided by the Lands Department, Government of the
+     Hong Kong Special Administrative Region (3d.map.gov.hk / portal.csdi.gov.hk / data.gov.hk).
+     Intellectual property rights in the Data are owned by the Government of the HKSAR and relevant
+     organisations, used under HKSAR Lands Department Open Data Terms and Conditions.
+   - Data is dynamically streamed via Cesium 3D Tiles (3d-tiles-renderer) and 500m x 500m spatial
+     binary chunks (public/hk-grid/).
 
 6. Macau & Taiwan 7-City Open Map Data (OpenStreetMap)
    - Real 1:1 road networks and 3D building footprints/heights for ALL of Macau

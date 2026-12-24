@@ -98,6 +98,10 @@ export class LandsDLandmarkStreamer {
     this.lastCheckX = Number.NaN;
   }
 
+  setVisible(visible: boolean): void {
+    this.root.visible = visible;
+  }
+
   update(playerX: number, playerZ: number): void {
     if (this.entries.length === 0 || this.disposed) return;
 

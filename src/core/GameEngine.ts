@@ -220,6 +220,18 @@ export class GameEngine {
         onCasinoBet: (side) => this.handleCasinoBet(side),
         onStartFightClub: () => this.startColoaneFightClub(),
         onSetQuality: (q) => this.setQuality(q),
+        onSetHK3DTilesMode: (mode) => {
+          const reg = this.regions.getActiveRegion();
+          if (reg instanceof HKMacauRegion) {
+            reg.set3DTilesMode(mode);
+            const labels = {
+              buildings: '全港 Open3Dhk 單體建築 3D Tiles（實景貼圖）',
+              photomesh: '全港 Open3Dhk 傾斜航拍實景 3D Tiles（連山坡樹木）',
+              off: '離線輕量模式（本地模型）',
+            } as const;
+            this.hud.showToast(`已切換：${labels[mode]}`, 3.5);
+          }
+        },
         onSetWeather: (w) => this.setWeather(w),
         onSetTimeOfDay: (h) => {
           this.saveState.timeOfDay = h;
@@ -271,6 +283,9 @@ export class GameEngine {
 
   private loadRegionForProtagonist(p: { regionId: 'hk-macau' | 'taiwan'; x: number; z: number }): void {
     const reg = this.regions.loadRegion(p.regionId);
+    if (reg instanceof HKMacauRegion) {
+      reg.init3DTiles(this.renderer, this.cameraCtrl.camera, this.saveState.quality);
+    }
     const qCfg = QUALITY_SETTINGS[this.saveState.quality];
     this.vehicles.populateRegion(
       reg.vehicleSpawns,
@@ -331,6 +346,7 @@ export class GameEngine {
     if (this.inMenu) {
       if (region instanceof HKMacauRegion) {
         region.streamAround(242, 29);
+        region.update3DTiles(242, this.cameraCtrl.camera, this.renderer);
       }
       region.update(realDt, this.elapsed, this.weather.getWeather() === 'typhoon_t8');
       this.weather.update(realDt, new THREE.Vector3(242, 25, 29), this.saveState.quality, false);
@@ -340,7 +356,10 @@ export class GameEngine {
     }
 
     // Stream real 1:1 open-data spatial chunks (Hong Kong, Macau, or Taiwan 7 Cities)
-    if (region instanceof HKMacauRegion || region instanceof TaiwanRegion) {
+    if (region instanceof HKMacauRegion) {
+      region.streamAround(p.x, p.z);
+      region.update3DTiles(p.x, this.cameraCtrl.camera, this.renderer);
+    } else if (region instanceof TaiwanRegion) {
       region.streamAround(p.x, p.z);
     }
 
@@ -1462,8 +1481,11 @@ export class GameEngine {
   }
 
   private openSettings(): void {
+    const activeReg = this.regions.getActiveRegion();
     this.hud.openSettingsModal({
       quality: this.saveState.quality,
+      hk3dTilesMode: activeReg instanceof HKMacauRegion ? activeReg.get3DTilesMode() : 'off',
+      hk3dTilesLoadedCount: activeReg instanceof HKMacauRegion ? activeReg.get3DTilesLoadedCount() : 0,
       weather: this.weather.getWeather(),
       timeOfDay: this.weather.getTimeOfDay(),
       touchEnabled: this.input.shouldShowTouchHUD(),
@@ -1476,7 +1498,7 @@ export class GameEngine {
     this.weather.setQuality(q);
     const activeReg = this.regions.getActiveRegion();
     if (activeReg instanceof HKMacauRegion) {
-      activeReg.setStreamQualityRadius(q === 'low' ? 1 : 2);
+      activeReg.setStreamQualityRadius(q === 'low' ? 1 : 2, q);
     }
     this.hud.showToast(`畫質已切換至：${q.toUpperCase()}`, 2.2);
     this.persistSave();

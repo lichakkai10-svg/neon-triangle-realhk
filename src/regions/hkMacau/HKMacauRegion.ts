@@ -4,6 +4,8 @@ import type { PBRTextureFactory } from '../../assets/PBRTextureFactory';
 import { ElevationField } from '../../world/ElevationField';
 import { RealHKGridStreamer, type StreamedLandmark, type StreamedRoad } from '../../world/RealHKGridStreamer';
 import { LandsDLandmarkStreamer } from '../../world/LandsDLandmarkStreamer';
+import { HK3DTilesStreamer, type HK3DTilesMode } from '../../world/HK3DTilesStreamer';
+import type { QualityPreset } from '../../core/types';
 import type { IRegionDefinition } from '../IRegionDefinition';
 import {
   HK_MACAU_CCTV,
@@ -28,9 +30,9 @@ interface MacauBuildingSpec {
 
 /**
  * Full 1:1 Real Hong Kong (dynamic 500m binary spatial grid streaming ALL 36,171 real
- * Transport Dept roads & 143,673 real LandsD CSDI 3D buildings across HK Island,
- * Kowloon, 6 NT districts & Lantau) + seamless HZMB connection to ALL of Macau
- * (Peninsula, Guia Circuit, Sai Van dual-deck, Taipa/Cotai Strip, Coloane Shipyard).
+ * Transport Dept roads & 143,673 real LandsD CSDI 3D building colliders + live HKSAR
+ * Open3Dhk Cesium 3D Tiles across HK Island, Kowloon, NT & Lantau) + seamless HZMB
+ * connection to ALL of Macau (Peninsula, Guia Circuit, Sai Van dual-deck, Cotai, Coloane).
  */
 export class HKMacauRegion implements IRegionDefinition {
   readonly id = 'hk-macau' as const;
@@ -52,6 +54,7 @@ export class HKMacauRegion implements IRegionDefinition {
   private hkStreamer: RealHKGridStreamer | null = null;
   private macauStreamer: RealHKGridStreamer | null = null;
   private landsdLandmarks: LandsDLandmarkStreamer | null = null;
+  private hk3dTiles: HK3DTilesStreamer | null = null;
   private waterMesh: THREE.Mesh | null = null;
   private macauGroup: THREE.Group | null = null;
   private saiVanUpperBarrier: THREE.Mesh | null = null;
@@ -81,11 +84,20 @@ export class HKMacauRegion implements IRegionDefinition {
     this.hkStreamer = new RealHKGridStreamer(sceneRoot, collisions, this.textures, './hk-grid', 'hk');
     void this.hkStreamer.init();
 
-    // 1b. Official HKSAR LandsD Photo-Textured 3D GLB Landmark Streamer (Central, Admiralty, TST, Mong Kok)
+    // 1b. Official HKSAR LandsD Local Photo-Textured 3D GLB Fallback (used when offline or 3D Tiles = off)
     this.landsdLandmarks = new LandsDLandmarkStreamer(sceneRoot, collisions, (boxes) => {
       this.hkStreamer?.setExclusionRects(boxes);
     });
     void this.landsdLandmarks.init();
+
+    // 1c. Live Official HKSAR Open3Dhk Full-Territory Cesium 3D Tiles Streamer (HK Island + Kowloon + NT + Lantau)
+    this.hk3dTiles = new HK3DTilesStreamer((live) => {
+      // Suppress generic extruded HK walls & duplicate static GLBs once live full-HK 3D Tiles stream in,
+      // while keeping all 36,171 real roads, streetlamps, neon signs & 143,673 building colliders active!
+      this.hkStreamer?.setSuppressBuildingMeshes(live);
+      this.landsdLandmarks?.setVisible(!live);
+    });
+    sceneRoot.add(this.hk3dTiles.root);
 
     // 2. 1:1 Real Macau OpenStreetMap Spatial Grid Streamer (Peninsula, Guia, Taipa, Cotai, Coloane)
     this.macauStreamer = new RealHKGridStreamer(sceneRoot, collisions, this.textures, './macau-grid', 'macau');
@@ -100,6 +112,30 @@ export class HKMacauRegion implements IRegionDefinition {
     // 5. Iconic slow-stealth HK Tram & Star Ferry + Subtle Curb Zone Markers
     this.buildSlowStealthTransit(sceneRoot);
     this.buildZoneMarkers(sceneRoot);
+  }
+
+  init3DTiles(renderer: THREE.WebGLRenderer, camera: THREE.Camera, quality: QualityPreset): void {
+    this.hk3dTiles?.initRenderer(renderer, camera, quality);
+  }
+
+  update3DTiles(playerX: number, camera: THREE.Camera, renderer: THREE.WebGLRenderer): void {
+    this.hk3dTiles?.update(playerX, camera, renderer);
+  }
+
+  set3DTilesMode(mode: HK3DTilesMode): void {
+    this.hk3dTiles?.setMode(mode);
+  }
+
+  get3DTilesMode(): HK3DTilesMode {
+    return this.hk3dTiles?.getMode() ?? 'off';
+  }
+
+  is3DTilesLive(): boolean {
+    return this.hk3dTiles?.isLive() ?? false;
+  }
+
+  get3DTilesLoadedCount(): number {
+    return this.hk3dTiles?.getLoadedTileCount() ?? 0;
   }
 
   streamAround(playerX: number, playerZ: number): void {
@@ -118,14 +154,19 @@ export class HKMacauRegion implements IRegionDefinition {
       this.macauStreamer?.update(playerX, playerZ);
     } else {
       this.hkStreamer?.update(playerX, playerZ);
-      this.landsdLandmarks?.update(playerX, playerZ);
+      if (!this.hk3dTiles?.isLive()) {
+        this.landsdLandmarks?.update(playerX, playerZ);
+      }
     }
   }
 
-  setStreamQualityRadius(radius: number): void {
+  setStreamQualityRadius(radius: number, quality?: QualityPreset): void {
     this.hkStreamer?.setStreamRadius(radius);
     this.macauStreamer?.setStreamRadius(radius);
     this.landsdLandmarks?.setQualityCap(radius <= 1 ? 14 : 28);
+    if (quality) {
+      this.hk3dTiles?.setQuality(quality);
+    }
   }
 
   getNearestStreet(x: number, z: number): { nameZh: string; nameEn: string } | null {
@@ -623,6 +664,8 @@ export class HKMacauRegion implements IRegionDefinition {
     this.hkStreamer = null;
     this.landsdLandmarks?.dispose();
     this.landsdLandmarks = null;
+    this.hk3dTiles?.dispose();
+    this.hk3dTiles = null;
     this.macauStreamer?.dispose();
     this.macauStreamer = null;
     this.waterMesh = null;

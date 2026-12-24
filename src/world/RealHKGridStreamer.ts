@@ -44,6 +44,7 @@ interface LoadedChunk {
   cx: number;
   cz: number;
   group: THREE.Group;
+  buildingMeshes: THREE.Mesh[];
   colliderIds: string[];
   roads: StreamedRoad[];
   landmarks: StreamedLandmark[];
@@ -153,6 +154,17 @@ export class RealHKGridStreamer {
   private lastPlayerCZ = Number.NaN;
   private streamRadius = 2;
   private exclusionRects: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
+  private suppressBuildingMeshes = false;
+
+  setSuppressBuildingMeshes(suppress: boolean): void {
+    if (this.suppressBuildingMeshes === suppress) return;
+    this.suppressBuildingMeshes = suppress;
+    for (const ch of this.loaded.values()) {
+      for (const m of ch.buildingMeshes) {
+        m.visible = !suppress;
+      }
+    }
+  }
 
   // Shared materials per streamer instance (owned & cleanly disposed on teardown)
   private buildingMats: THREE.MeshStandardMaterial[];
@@ -909,19 +921,25 @@ export class RealHKGridStreamer {
       }
     }
 
+    const buildingMeshes: THREE.Mesh[] = [];
     for (let s = 0; s < 4; s++) {
       const geo = accToGeometry(wallAccs[s]);
       if (geo) {
         const mesh = new THREE.Mesh(geo, this.buildingMats[s]);
         mesh.castShadow = false;
         mesh.receiveShadow = true;
+        mesh.visible = !this.suppressBuildingMeshes;
         group.add(mesh);
+        buildingMeshes.push(mesh);
       }
     }
 
     const roofGeo = accToGeometry(roofAcc);
     if (roofGeo) {
-      group.add(new THREE.Mesh(roofGeo, this.roofMat));
+      const roofMesh = new THREE.Mesh(roofGeo, this.roofMat);
+      roofMesh.visible = !this.suppressBuildingMeshes;
+      group.add(roofMesh);
+      buildingMeshes.push(roofMesh);
     }
 
     const neonGeo = accToGeometry(neonAcc);
@@ -934,6 +952,7 @@ export class RealHKGridStreamer {
       cx: data.cx,
       cz: data.cz,
       group,
+      buildingMeshes,
       colliderIds,
       roads: data.roads,
       landmarks: data.landmarks,

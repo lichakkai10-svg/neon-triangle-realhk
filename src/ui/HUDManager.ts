@@ -13,6 +13,7 @@ import type { ActiveMissionRuntime } from '../systems/MissionEngine';
 import type { IncomingCall } from '../systems/PhoneSystem';
 import type { MTRStation } from '../systems/MTRSystem';
 import type { InteriorDescriptor } from '../world/InteriorSystem';
+import type { HK3DTilesMode } from '../world/HK3DTilesStreamer';
 import { TAIWAN_SEVEN_CITIES } from '../regions/taiwan/TaiwanRegion';
 import { MinimapRenderer } from './MinimapRenderer';
 
@@ -34,6 +35,7 @@ export interface HUDCallbacks {
   onCasinoBet: (side: 'player' | 'banker') => void;
   onStartFightClub: () => void;
   onSetQuality: (q: QualityPreset) => void;
+  onSetHK3DTilesMode: (mode: HK3DTilesMode) => void;
   onSetWeather: (w: WeatherMode) => void;
   onSetTimeOfDay: (h: number) => void;
   onToggleTouchHUD: (val: boolean) => void;
@@ -399,14 +401,42 @@ export class HUDManager {
 
   openSettingsModal(state: {
     quality: QualityPreset;
+    hk3dTilesMode: HK3DTilesMode;
+    hk3dTilesLoadedCount: number;
     weather: WeatherMode;
     timeOfDay: number;
     touchEnabled: boolean;
   }): void {
+    const tilesStatus =
+      state.hk3dTilesMode === 'off'
+        ? '目前：離線本地模型模式'
+        : state.hk3dTilesLoadedCount > 0
+          ? `✅ 已即時連線香港地政總署 Open3Dhk（已串流 ${state.hk3dTilesLoadedCount} 塊實景 3D 瓦片）`
+          : '⏳ 正在連線香港地政總署 Open3Dhk 串流全港 3D 瓦片…';
     this.openModalShell(
       '系統設定與天氣控制（無作弊傳送・純沉浸探索）',
-      '隨時切換畫質分級、晴天／微雨夜景／三號／八號風球打風模式，或切換手機觸控介面。',
+      `${tilesStatus}。隨時切換全港 Open3Dhk 模式、畫質分級或打風天氣。`,
       (container) => {
+        // HKSAR Open3Dhk Live 3D Tiles selector
+        const t3Row = document.createElement('div');
+        t3Row.className = 'setting-row';
+        t3Row.innerHTML = '<span>全港 Open3Dhk 政府 3D 模型</span>';
+        const t3Sel = document.createElement('select');
+        for (const [val, label] of [
+          ['buildings', '全港單體建築 3D Tiles（預設・實景貼圖）'],
+          ['photomesh', '全港傾斜航拍實景（連山坡樹木天台）'],
+          ['off', '離線輕量模式（本地模型最慳電）'],
+        ] as const) {
+          const opt = document.createElement('option');
+          opt.value = val;
+          opt.textContent = label;
+          if (state.hk3dTilesMode === val) opt.selected = true;
+          t3Sel.appendChild(opt);
+        }
+        t3Sel.onchange = () => this.cb.onSetHK3DTilesMode(t3Sel.value as HK3DTilesMode);
+        t3Row.appendChild(t3Sel);
+        container.appendChild(t3Row);
+
         // Quality selector
         const qRow = document.createElement('div');
         qRow.className = 'setting-row';
