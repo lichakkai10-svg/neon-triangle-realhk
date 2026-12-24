@@ -242,13 +242,15 @@ export class WeatherSystem {
       this.mainShadowLight.intensity = 1.85;
       this.mainShadowLight.color.set('#ffb980');
     } else {
-      // Clear daylight
-      this.skyMat.uniforms.uTopColor.value.set('#3d75b8');
-      this.skyMat.uniforms.uHorizonColor.value.set('#b7cfe4');
-      this.fog.color.set('#9fb7cc');
-      this.hemiLight.intensity = 1.1;
-      this.mainShadowLight.intensity = 2.15;
-      this.mainShadowLight.color.set('#fff5e4');
+      // Crisp Google-Earth-style sunlit Hong Kong afternoon sky
+      this.skyMat.uniforms.uTopColor.value.set('#2c72d4');
+      this.skyMat.uniforms.uHorizonColor.value.set('#b8dcf8');
+      this.fog.color.set('#c4dff5');
+      this.hemiLight.color.set('#d4ebff');
+      this.hemiLight.groundColor.set('#7a848f');
+      this.hemiLight.intensity = 1.28;
+      this.mainShadowLight.intensity = 2.45;
+      this.mainShadowLight.color.set('#fffaf0');
     }
 
     this.fog.density = profile.fogDensity;

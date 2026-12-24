@@ -81,11 +81,16 @@ export class HK3DTilesStreamer {
   private ktx2Loader: KTX2Loader | null = null;
   private renderer: THREE.WebGLRenderer | null = null;
   private camera: THREE.Camera | null = null;
-  private mode: HK3DTilesMode = 'off';
-  private quality: QualityPreset = 'medium';
+  private mode: HK3DTilesMode = 'photomesh';
+  private quality: QualityPreset = 'high';
   private loadedModelCount = 0;
   private liveReported = false;
   private disposed = false;
+  private daylightFactor = 1.0;
+  private tintColor = new THREE.Color('#ffffff');
+  private raycaster = new THREE.Raycaster();
+  private rayOrigin = new THREE.Vector3();
+  private rayDown = new THREE.Vector3(0, -1, 0);
   private onLiveStateChange?: (live: boolean, mode: HK3DTilesMode) => void;
 
   constructor(onLiveStateChange?: (live: boolean, mode: HK3DTilesMode) => void) {
@@ -128,6 +133,54 @@ export class HK3DTilesStreamer {
     }
   }
 
+  setDaylightFactor(day01: number): void {
+    const clamped = Math.max(0.28, Math.min(1.0, day01));
+    if (Math.abs(clamped - this.daylightFactor) < 0.03) return;
+    this.daylightFactor = clamped;
+    // Daylight = crisp 100% real photo color (#ffffff); Night = atmospheric cool moonlit tint
+    this.tintColor.setRGB(
+      0.34 + 0.66 * clamped,
+      0.40 + 0.60 * clamped,
+      0.50 + 0.50 * clamped
+    );
+    if (!this.tiles) return;
+    this.tiles.group.traverse((obj) => {
+      if ((obj as THREE.Mesh).isMesh) {
+        const mats = Array.isArray((obj as THREE.Mesh).material)
+          ? ((obj as THREE.Mesh).material as THREE.Material[])
+          : [(obj as THREE.Mesh).material as THREE.Material];
+        for (const m of mats) {
+          if (m && 'color' in m) {
+            (m as THREE.MeshBasicMaterial).color.copy(this.tintColor);
+          }
+        }
+      }
+    });
+  }
+
+  /**
+   * Raycasts downward onto the streamed F2 oblique aerial 3D mesh near (x, z)
+   * so Kit and vehicles ride smoothly on real scanned Hong Kong roads, slopes & hills
+   * without jumping up vertical building walls.
+   */
+  sampleGroundHeight(x: number, z: number, refY: number): number | null {
+    if (!this.tiles || !this.liveReported || this.mode !== 'photomesh' || !this.root.visible) {
+      return null;
+    }
+    this.rayOrigin.set(x, refY + 2.4, z);
+    this.raycaster.set(this.rayOrigin, this.rayDown);
+    this.raycaster.far = 6.5;
+    const hits = this.raycaster.intersectObject(this.tiles.group, true);
+    for (let i = 0; i < hits.length; i++) {
+      const hy = hits[i].point.y;
+      // Accept walkable/drivable ground within [-3.2m, +1.6m] of current elevation
+      if (hy >= refY - 3.2 && hy <= refY + 1.6) {
+        return hy;
+      }
+    }
+    return null;
+  }
+
   setMode(mode: HK3DTilesMode): void {
     if (this.mode === mode && (mode === 'off' || this.tiles !== null)) return;
     this.mode = mode;
@@ -140,11 +193,13 @@ export class HK3DTilesStreamer {
   }
 
   private applyQualityBudgets(tiles: TilesRenderer, quality: QualityPreset): void {
-    tiles.errorTarget = quality === 'high' ? 8 : quality === 'medium' ? 14 : 22;
-    tiles.maxDepth = quality === 'high' ? 18 : 15;
-    tiles.lruCache.minSize = quality === 'low' ? 35 : 60;
-    tiles.lruCache.maxSize = quality === 'high' ? 220 : quality === 'medium' ? 150 : 90;
-    tiles.lruCache.maxBytesSize = (quality === 'high' ? 200 : quality === 'medium' ? 140 : 90) * 1024 * 1024;
+    // Crisp Google-Earth street-level sharpness near the camera while staying within iPhone Safari RAM
+    tiles.errorTarget = quality === 'high' ? 4 : quality === 'medium' ? 6 : 10;
+    tiles.maxDepth = quality === 'high' ? 22 : 18;
+    tiles.loadSiblings = false;
+    tiles.lruCache.minSize = quality === 'low' ? 40 : 80;
+    tiles.lruCache.maxSize = quality === 'high' ? 240 : quality === 'medium' ? 170 : 100;
+    tiles.lruCache.maxBytesSize = (quality === 'high' ? 190 : quality === 'medium' ? 140 : 95) * 1024 * 1024;
   }
 
   private mountTileset(mode: 'buildings' | 'photomesh'): void {
@@ -202,14 +257,13 @@ export class HK3DTilesStreamer {
       } as never)
     );
 
-    // 4. Calibrate exact ECEF -> HK1980 game transform (Central street level at Y=0)
-    //    In HK, WGS84 ellipsoidal height = HKPD - 2.4m; Central waterfront road is ~+4.2m HKPD -> ~+1.8m WGS84.
-    const groundOffsetY = mode === 'photomesh' ? 2.6 : 1.9;
+    // 3. Exact ECEF -> HK1980 game transform verified on Central Tile_+231_+105_L16_00.b3dm (street level = +4.32m WGS84)
+    const groundOffsetY = mode === 'photomesh' ? 4.32 : 1.9;
     tiles.group.matrixAutoUpdate = false;
     tiles.group.matrix.copy(buildEcefToGameMatrix(groundOffsetY));
     tiles.group.updateMatrixWorld(true);
 
-    // 5. Material & performance hygiene for each streamed tile (realistic HK lighting, fog, zero shadow blowout)
+    // 4. Material & atmospheric fog tuning so aerial photogrammetry blends seamlessly into sunlit sky
     tiles.addEventListener('load-model', (evt: { scene: THREE.Object3D }) => {
       if (this.disposed) return;
       evt.scene.traverse((obj) => {
@@ -221,6 +275,9 @@ export class HK3DTilesStreamer {
           for (const mat of mats) {
             if (!mat) continue;
             if ('fog' in mat) (mat as THREE.MeshStandardMaterial).fog = true;
+            if ('color' in mat && mode === 'photomesh') {
+              (mat as THREE.MeshBasicMaterial).color.copy(this.tintColor);
+            }
             if ((mat as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
               const std = mat as THREE.MeshStandardMaterial;
               std.roughness = Math.max(std.roughness ?? 0.8, 0.72);

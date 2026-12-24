@@ -343,12 +343,26 @@ export class GameEngine {
     const region = this.regions.getActiveRegion();
     const p = this.protagonists.getActive();
 
+    const hNow = this.weather.getTimeOfDay();
+    const wNow = this.weather.getWeather();
+    const day01 =
+      wNow === 'typhoon_t8'
+        ? 0.42
+        : wNow === 'rain_night'
+          ? 0.36
+          : hNow >= 7 && hNow <= 17.5
+            ? 1.0
+            : hNow >= 6 && hNow <= 19
+              ? 0.72
+              : 0.38;
+
     if (this.inMenu) {
       if (region instanceof HKMacauRegion) {
         region.streamAround(242, 29);
+        region.set3DTilesDaylight(day01);
         region.update3DTiles(242, this.cameraCtrl.camera, this.renderer);
       }
-      region.update(realDt, this.elapsed, this.weather.getWeather() === 'typhoon_t8');
+      region.update(realDt, this.elapsed, wNow === 'typhoon_t8');
       this.weather.update(realDt, new THREE.Vector3(242, 25, 29), this.saveState.quality, false);
       this.cameraCtrl.update(realDt, { x: 242, y: 18, z: 45, yaw: 0, mode: 'menu' });
       this.renderSceneFrame();
@@ -358,6 +372,7 @@ export class GameEngine {
     // Stream real 1:1 open-data spatial chunks (Hong Kong, Macau, or Taiwan 7 Cities)
     if (region instanceof HKMacauRegion) {
       region.streamAround(p.x, p.z);
+      region.set3DTilesDaylight(day01);
       region.update3DTiles(p.x, this.cameraCtrl.camera, this.renderer);
     } else if (region instanceof TaiwanRegion) {
       region.streamAround(p.x, p.z);
@@ -546,8 +561,15 @@ export class GameEngine {
         p.id === 'kit' && p.abilityActiveTime > 0
       );
       p.x = this.activeVehicle.state.x;
-      p.y = this.activeVehicle.state.y;
       p.z = this.activeVehicle.state.z;
+      if (region instanceof HKMacauRegion && this.activeVehicle.spec.category !== 'boat') {
+        const meshY = region.samplePhotomeshGroundY(p.x, p.z, this.activeVehicle.state.y);
+        if (meshY !== null) {
+          this.activeVehicle.state.y += (meshY - this.activeVehicle.state.y) * Math.min(1, dt * 10);
+          this.activeVehicle.visual.root.position.y = this.activeVehicle.state.y;
+        }
+      }
+      p.y = this.activeVehicle.state.y;
       p.yaw = this.activeVehicle.state.yaw;
 
       if (vehRes.rammedGate) {
@@ -591,7 +613,9 @@ export class GameEngine {
           const col = this.collisions.resolveCircle(nextX, nextZ, surf.y, SCALE.HUMAN_RADIUS, SCALE.HUMAN_HEIGHT);
           p.x = col.x;
           p.z = col.z;
-          p.y = surf.y;
+          const meshY =
+            region instanceof HKMacauRegion ? region.samplePhotomeshGroundY(p.x, p.z, p.y) : null;
+          p.y = meshY !== null ? p.y + (meshY - p.y) * Math.min(1, dt * 12) : surf.y;
           if (!snap.aim) {
             const targetYaw = Math.atan2(vx, vz);
             let diff = targetYaw - p.yaw;

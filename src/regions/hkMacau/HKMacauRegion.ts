@@ -55,6 +55,7 @@ export class HKMacauRegion implements IRegionDefinition {
   private macauStreamer: RealHKGridStreamer | null = null;
   private landsdLandmarks: LandsDLandmarkStreamer | null = null;
   private hk3dTiles: HK3DTilesStreamer | null = null;
+  private proceduralPropsGroup: THREE.Group | null = null;
   private waterMesh: THREE.Mesh | null = null;
   private macauGroup: THREE.Group | null = null;
   private saiVanUpperBarrier: THREE.Mesh | null = null;
@@ -90,12 +91,18 @@ export class HKMacauRegion implements IRegionDefinition {
     });
     void this.landsdLandmarks.init();
 
-    // 1c. Live Official HKSAR Open3Dhk Full-Territory Cesium 3D Tiles Streamer (HK Island + Kowloon + NT + Lantau)
-    this.hk3dTiles = new HK3DTilesStreamer((live) => {
-      // Suppress generic extruded HK walls & duplicate static GLBs once live full-HK 3D Tiles stream in,
-      // while keeping all 36,171 real roads, streetlamps, neon signs & 143,673 building colliders active!
+    // 1c. Live Official HKSAR Open3Dhk Full-Territory Photorealistic Cesium 3D Tiles (Google Earth class!)
+    this.hk3dTiles = new HK3DTilesStreamer((live, mode) => {
+      const isPhotoMesh = live && mode === 'photomesh';
+      // In F2 Photomesh mode: hide ALL fake procedural roads/sidewalks/lamps/walls so ONLY real
+      // aerial-scanned streets, buildings, trees & Victoria Peak show — while keeping 100% of
+      // building colliders, real street names & minimap active!
+      this.hkStreamer?.setHideAllVisuals(isPhotoMesh);
       this.hkStreamer?.setSuppressBuildingMeshes(live);
       this.landsdLandmarks?.setVisible(!live);
+      if (this.proceduralPropsGroup) {
+        this.proceduralPropsGroup.visible = !isPhotoMesh;
+      }
     });
     sceneRoot.add(this.hk3dTiles.root);
 
@@ -107,7 +114,10 @@ export class HKMacauRegion implements IRegionDefinition {
     this.buildMacauTerritory(sceneRoot, collisions);
 
     // 4. Physical 3D Hong Kong MTR Station Entrance Kiosks + Iconic Central BOC X-Bracing Spire
-    this.buildMTREntrancesAndHeroSpire(sceneRoot);
+    this.proceduralPropsGroup = new THREE.Group();
+    this.proceduralPropsGroup.name = 'HK_ProceduralProps';
+    sceneRoot.add(this.proceduralPropsGroup);
+    this.buildMTREntrancesAndHeroSpire(this.proceduralPropsGroup);
 
     // 5. Iconic slow-stealth HK Tram & Star Ferry + Subtle Curb Zone Markers
     this.buildSlowStealthTransit(sceneRoot);
@@ -126,6 +136,14 @@ export class HKMacauRegion implements IRegionDefinition {
     this.hk3dTiles?.setMode(mode);
   }
 
+  set3DTilesDaylight(day01: number): void {
+    this.hk3dTiles?.setDaylightFactor(day01);
+  }
+
+  samplePhotomeshGroundY(x: number, z: number, refY: number): number | null {
+    return this.hk3dTiles?.sampleGroundHeight(x, z, refY) ?? null;
+  }
+
   get3DTilesMode(): HK3DTilesMode {
     return this.hk3dTiles?.getMode() ?? 'off';
   }
@@ -142,7 +160,8 @@ export class HKMacauRegion implements IRegionDefinition {
     if (this.waterMesh) {
       const snapX = Math.round(playerX / 400) * 400;
       const snapZ = Math.round(playerZ / 400) * 400;
-      this.waterMesh.position.set(snapX, -3.2, snapZ);
+      const isPhotoMesh = this.hk3dTiles?.isLive() && this.hk3dTiles.getMode() === 'photomesh';
+      this.waterMesh.position.set(snapX, isPhotoMesh ? -5.8 : -3.2, snapZ);
     }
 
     const inMacauArea = playerX < MACAU_OFFSET_X + 3600;
@@ -666,6 +685,7 @@ export class HKMacauRegion implements IRegionDefinition {
     this.landsdLandmarks = null;
     this.hk3dTiles?.dispose();
     this.hk3dTiles = null;
+    this.proceduralPropsGroup = null;
     this.macauStreamer?.dispose();
     this.macauStreamer = null;
     this.waterMesh = null;

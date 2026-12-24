@@ -166,6 +166,15 @@ export class RealHKGridStreamer {
     }
   }
 
+  /**
+   * Hides ALL procedural visual meshes (roads, sidewalks, lamps, walls) when live F2
+   * photorealistic aerial 3D mesh is streaming, while keeping 100% of building colliders,
+   * real street/building names, and minimap road polylines active!
+   */
+  setHideAllVisuals(hide: boolean): void {
+    this.root.visible = !hide;
+  }
+
   // Shared materials per streamer instance (owned & cleanly disposed on teardown)
   private buildingMats: THREE.MeshStandardMaterial[];
   private roofMat: THREE.MeshStandardMaterial;

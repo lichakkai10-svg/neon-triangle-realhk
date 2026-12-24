@@ -76,7 +76,7 @@ export const WEATHER_PROFILES: Record<
     policeCooldownMult: 1.0,
     signHazard: false,
     rainIntensity: 0,
-    fogDensity: 0.00055,
+    fogDensity: 0.00024,
     roadRoughness: 0.72,
     labelZh: '晴朗',
     saiVanLowerDeckOnly: false,

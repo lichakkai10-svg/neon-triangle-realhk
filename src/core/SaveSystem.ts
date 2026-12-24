@@ -6,7 +6,7 @@ const STORAGE_KEY = 'neon_triangle_save_v3_tri_osm';
 export class SaveSystem {
   static createDefault(): SaveData {
     return {
-      version: 1,
+      version: 2,
       timestamp: Date.now(),
       activeProtagonist: 'kit',
       protagonists: createInitialProtagonists(),
@@ -19,7 +19,7 @@ export class SaveSystem {
       },
       quality: 'high',
       weather: 'clear',
-      timeOfDay: 17.75,
+      timeOfDay: 14.5,
       completedMissions: [],
       activeMissionId: null,
       activeMissionStep: 0,
@@ -43,9 +43,15 @@ export class SaveSystem {
       if (!raw) return SaveSystem.createDefault();
       const parsed = JSON.parse(raw) as Partial<SaveData>;
       const fallback = SaveSystem.createDefault();
+      const migratedTime =
+        (parsed.version ?? 1) < 2 && parsed.timeOfDay === 17.75
+          ? 14.5
+          : parsed.timeOfDay ?? fallback.timeOfDay;
       return {
         ...fallback,
         ...parsed,
+        version: 2,
+        timeOfDay: migratedTime,
         wallet: { ...fallback.wallet, ...(parsed.wallet ?? {}) },
         protagonists: {
           kit: { ...fallback.protagonists.kit, ...(parsed.protagonists?.kit ?? {}) },
@@ -65,7 +71,7 @@ export class SaveSystem {
     try {
       const payload: SaveData = {
         ...data,
-        version: 1,
+        version: 2,
         timestamp: Date.now(),
       };
       window.localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
