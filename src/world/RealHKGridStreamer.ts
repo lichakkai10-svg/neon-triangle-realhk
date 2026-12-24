@@ -152,6 +152,7 @@ export class RealHKGridStreamer {
   private lastPlayerCX = Number.NaN;
   private lastPlayerCZ = Number.NaN;
   private streamRadius = 2;
+  private exclusionRects: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
 
   // Shared materials per streamer instance (owned & cleanly disposed on teardown)
   private buildingMats: THREE.MeshStandardMaterial[];
@@ -346,6 +347,33 @@ export class RealHKGridStreamer {
     if (next !== this.streamRadius) {
       this.streamRadius = next;
       this.lastPlayerCX = Number.NaN;
+    }
+  }
+
+  /**
+   * Registers official photo-textured LandsD 3D GLB footprints so 2.5D box extrusions
+   * are cleanly omitted where real 3D models stand (zero overlap or z-fighting!).
+   */
+  setExclusionRects(rects: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>): void {
+    this.exclusionRects = rects;
+    if (this.loaded.size > 0) {
+      // Unload already-built chunks overlapping any exclusion rect so they reload cleanly without duplicates
+      const cs = this.manifest?.chunkSize ?? 500;
+      for (const [key, ch] of this.loaded.entries()) {
+        const cMinX = ch.cx * cs;
+        const cMaxX = cMinX + cs;
+        const cMinZ = ch.cz * cs;
+        const cMaxZ = cMinZ + cs;
+        const overlaps = rects.some(
+          (r) => r.maxX >= cMinX && r.minX <= cMaxX && r.maxZ >= cMinZ && r.minZ <= cMaxZ
+        );
+        if (overlaps) {
+          this.unloadChunk(ch);
+          this.loaded.delete(key);
+        }
+      }
+      this.lastPlayerCX = Number.NaN;
+      this.lastPlayerCZ = Number.NaN;
     }
   }
 
@@ -729,6 +757,20 @@ export class RealHKGridStreamer {
       const b = data.buildings[bi];
       const pts = b.pts;
       if (pts.length < 3) continue;
+
+      if (this.exclusionRects.length > 0) {
+        const bcx = (b.minX + b.maxX) * 0.5;
+        const bcz = (b.minZ + b.maxZ) * 0.5;
+        let replacedByHero = false;
+        for (let ei = 0; ei < this.exclusionRects.length; ei++) {
+          const ex = this.exclusionRects[ei];
+          if (bcx >= ex.minX && bcx <= ex.maxX && bcz >= ex.minZ && bcz <= ex.maxZ) {
+            replacedByHero = true;
+            break;
+          }
+        }
+        if (replacedByHero) continue;
+      }
 
       let area2 = 0;
       for (let i = 0; i < pts.length; i++) {

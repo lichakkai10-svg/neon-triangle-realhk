@@ -3,6 +3,7 @@ import type { CollisionWorld } from '../../physics/CollisionWorld';
 import type { PBRTextureFactory } from '../../assets/PBRTextureFactory';
 import { ElevationField } from '../../world/ElevationField';
 import { RealHKGridStreamer, type StreamedLandmark, type StreamedRoad } from '../../world/RealHKGridStreamer';
+import { LandsDLandmarkStreamer } from '../../world/LandsDLandmarkStreamer';
 import type { IRegionDefinition } from '../IRegionDefinition';
 import {
   HK_MACAU_CCTV,
@@ -50,6 +51,7 @@ export class HKMacauRegion implements IRegionDefinition {
   private textures: PBRTextureFactory;
   private hkStreamer: RealHKGridStreamer | null = null;
   private macauStreamer: RealHKGridStreamer | null = null;
+  private landsdLandmarks: LandsDLandmarkStreamer | null = null;
   private waterMesh: THREE.Mesh | null = null;
   private macauGroup: THREE.Group | null = null;
   private saiVanUpperBarrier: THREE.Mesh | null = null;
@@ -78,6 +80,12 @@ export class HKMacauRegion implements IRegionDefinition {
     // 1. 1:1 Real Hong Kong Open-Data Spatial Grid Streamer (LandsD CSDI + Transport Dept)
     this.hkStreamer = new RealHKGridStreamer(sceneRoot, collisions, this.textures, './hk-grid', 'hk');
     void this.hkStreamer.init();
+
+    // 1b. Official HKSAR LandsD Photo-Textured 3D GLB Landmark Streamer (Central, Admiralty, TST, Mong Kok)
+    this.landsdLandmarks = new LandsDLandmarkStreamer(sceneRoot, collisions, (boxes) => {
+      this.hkStreamer?.setExclusionRects(boxes);
+    });
+    void this.landsdLandmarks.init();
 
     // 2. 1:1 Real Macau OpenStreetMap Spatial Grid Streamer (Peninsula, Guia, Taipa, Cotai, Coloane)
     this.macauStreamer = new RealHKGridStreamer(sceneRoot, collisions, this.textures, './macau-grid', 'macau');
@@ -110,12 +118,14 @@ export class HKMacauRegion implements IRegionDefinition {
       this.macauStreamer?.update(playerX, playerZ);
     } else {
       this.hkStreamer?.update(playerX, playerZ);
+      this.landsdLandmarks?.update(playerX, playerZ);
     }
   }
 
   setStreamQualityRadius(radius: number): void {
     this.hkStreamer?.setStreamRadius(radius);
     this.macauStreamer?.setStreamRadius(radius);
+    this.landsdLandmarks?.setQualityCap(radius <= 1 ? 14 : 28);
   }
 
   getNearestStreet(x: number, z: number): { nameZh: string; nameEn: string } | null {
@@ -611,6 +621,8 @@ export class HKMacauRegion implements IRegionDefinition {
   dispose(): void {
     this.hkStreamer?.dispose();
     this.hkStreamer = null;
+    this.landsdLandmarks?.dispose();
+    this.landsdLandmarks = null;
     this.macauStreamer?.dispose();
     this.macauStreamer = null;
     this.waterMesh = null;
