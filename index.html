@@ -1,0 +1,187 @@
+<!doctype html>
+<html lang="zh-Hant">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <link
+      rel="icon"
+      type="image/svg+xml"
+      href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='12' fill='%230d1118'/%3E%3Cpolygon points='32,10 54,50 10,50' fill='none' stroke='%2324d2f0' stroke-width='5'/%3E%3C/svg%3E"
+    />
+    <title>霓虹三角｜NEON TRIANGLE — 港・澳・台 3D 開放世界</title>
+    <meta
+      name="description"
+      content="《霓虹三角》香港、澳門、台灣三地 3D 網頁開放世界動作駕駛遊戲。三主角即時切換、左右行車切換、無空氣牆過境與雨夜打風街頭。"
+    />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;600;700;900&display=swap"
+      rel="stylesheet"
+    />
+    <script type="module" crossorigin src="./assets/index-CvbI2pBd.js"></script>
+    <link rel="modulepreload" crossorigin href="./assets/three-BfeJQCt7.js">
+    <link rel="stylesheet" crossorigin href="./assets/index-DaKRT0Zs.css">
+  </head>
+  <body>
+    <canvas id="game-canvas" aria-label="霓虹三角 3D 畫面"></canvas>
+
+    <!-- Ability / Focus Screen Vignettes -->
+    <div id="fx-vignette" class="fx-vignette hidden"></div>
+    <div id="crosshair" class="crosshair hidden"></div>
+
+    <!-- Cinematic 3D Main Menu Overlay -->
+    <section id="main-menu" class="main-menu" aria-label="主選單">
+      <div class="menu-card">
+        <p class="menu-eyebrow">實機畫面 · 開發中版本 · 香港・澳門・台灣</p>
+        <h1 class="menu-title">霓虹三角</h1>
+        <p class="menu-sub">NEON TRIANGLE — 行出去，條街就係你嘅</p>
+        <div class="menu-actions">
+          <button id="btn-menu-freeroam" class="btn-primary">自由模式開玩（中環起步）</button>
+          <button id="btn-menu-prologue" class="btn-accent">直接開序章：葵涌第 8 泊位血色交收</button>
+          <button id="btn-menu-continue" class="btn-secondary hidden">繼續上次存檔</button>
+        </div>
+        <div class="menu-hints">
+          <span>WASD 移動／駕車</span>
+          <span>F 上落／搶車</span>
+          <span>E 互動／入室內</span>
+          <span>Q 主角特技</span>
+          <span>1/2/3 或點雷達切主角</span>
+          <span>M 口罩・G 干擾器・R 電台・ESC 設定</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Active Gameplay Locked Minimal HUD -->
+    <div id="hud-layer" class="hud-layer hidden">
+      <!-- Top Left: Active Mission Objective & Toast -->
+      <div class="hud-top-left">
+        <div id="mission-box" class="mission-box hidden">
+          <div class="mission-header">
+            <span id="mission-code" class="mission-code"></span>
+            <span id="mission-timer" class="mission-timer"></span>
+          </div>
+          <div id="mission-title" class="mission-title"></div>
+          <div id="mission-step" class="mission-step"></div>
+        </div>
+        <div id="toast-bar" class="toast-bar hidden"></div>
+      </div>
+
+      <!-- Top Right: Wanted Tier, Currencies, Bilingual District, Weather, Settings -->
+      <div class="hud-top-right">
+        <div class="status-row">
+          <div id="wanted-badge" class="wanted-badge hidden">
+            <span class="wanted-label">通緝級</span>
+            <span id="wanted-stars" class="wanted-stars"></span>
+            <span id="wanted-heat" class="wanted-heat"></span>
+          </div>
+          <button id="btn-pause" class="icon-btn" title="設定 (ESC)" aria-label="設定">⚙</button>
+        </div>
+        <div id="alert-tags" class="alert-tags"></div>
+        <div class="wallet-strip">
+          <span id="cash-hkd">HK$0</span>
+          <span id="cash-mop">MOP$0</span>
+          <span id="cash-twd">NT$0</span>
+        </div>
+        <div class="district-plate">
+          <div id="district-zh" class="district-zh">中環・金鐘</div>
+          <div id="district-en" class="district-en">CENTRAL · 靠左行駛</div>
+        </div>
+        <div class="meta-strip">
+          <span id="weather-label">微雨夜景</span>
+          <span id="clock-label">21:30</span>
+          <span id="dc-label" class="dc-label">DC 0</span>
+        </div>
+      </div>
+
+      <!-- Bottom Left: Rotating Radar + Protagonist Quick Switch + HP/Ability Bars -->
+      <div class="hud-bottom-left">
+        <div class="radar-shell" id="radar-click-switch" title="點擊切換三主角 (1/2/3)">
+          <canvas id="minimap-canvas" width="144" height="144"></canvas>
+          <span class="radar-north">N</span>
+        </div>
+        <div class="bars-stack">
+          <div class="protag-tabs">
+            <button data-protag="kit" class="protag-tab active">1 阿傑</button>
+            <button data-protag="fai" class="protag-tab">2 喪彪</button>
+            <button data-protag="wentao" class="protag-tab">3 文濤</button>
+          </div>
+          <div class="bar-track" aria-label="血量">
+            <div id="hp-fill" class="bar-fill hp-fill" style="width: 100%"></div>
+            <span id="hp-text" class="bar-text">HP 100</span>
+          </div>
+          <div class="bar-track" aria-label="特技能量">
+            <div id="ability-fill" class="bar-fill ability-fill" style="width: 100%"></div>
+            <span id="ability-text" class="bar-text">極速專注 100</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Center Bottom: Contextual Yellow Prompt -->
+      <div id="interact-prompt" class="interact-prompt hidden"></div>
+
+      <!-- Bottom Right: Speedometer / Fuel / NOS / Weapon / Radio Ticker -->
+      <div class="hud-bottom-right">
+        <div id="phone-call-card" class="phone-call-card hidden">
+          <div id="call-caller" class="call-caller"></div>
+          <div id="call-body" class="call-body"></div>
+          <div class="call-btns">
+            <button id="btn-call-accept" class="btn-mini-ok">接聽 (Y)</button>
+            <button id="btn-call-reject" class="btn-mini-no">掛斷 (N)</button>
+          </div>
+        </div>
+        <div id="vehicle-panel" class="vehicle-panel hidden">
+          <div class="speed-row">
+            <span id="speed-num" class="speed-num">0</span>
+            <span class="speed-unit">km/h</span>
+            <span id="veh-name" class="veh-name">夜狼 R34</span>
+          </div>
+          <div class="mini-gauges">
+            <span>油 <b id="fuel-pct">100%</b></span>
+            <span>NOS <b id="nos-pct">100%</b></span>
+            <span id="stealth-tag" class="hidden">熄燈匿蹤</span>
+          </div>
+        </div>
+        <div id="weapon-panel" class="weapon-panel">
+          <span id="weapon-name">消音 HK USP</span>
+          <span id="weapon-ammo">60</span>
+        </div>
+        <div id="radio-ticker" class="radio-ticker">FM・海港一台（粵語）</div>
+      </div>
+
+      <!-- Locked Minimal Touch Controls (iPhone 16 Pro Max / iPad) -->
+      <div id="touch-layer" class="touch-layer hidden">
+        <div id="touch-joystick" class="touch-joystick">
+          <div id="touch-knob" class="touch-knob"></div>
+        </div>
+        <div class="touch-actions-right">
+          <button id="tbtn-aim" class="tbtn tbtn-sm">瞄準</button>
+          <button id="tbtn-enter" class="tbtn tbtn-sm">上落車</button>
+          <button id="tbtn-interact" class="tbtn tbtn-sm">互動</button>
+          <button id="tbtn-ability" class="tbtn tbtn-sm tbtn-ability">特技</button>
+          <button id="tbtn-fire" class="tbtn tbtn-lg">開火／手煞</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Modal Layer (MTR Map / Interior / Heartbeat QTE / Settings / Casino / Airport) -->
+    <div id="modal-backdrop" class="modal-backdrop hidden">
+      <div id="modal-content" class="modal-card"></div>
+    </div>
+
+    <!-- Non-Brand Status Banner (掛咗 / 拉咗 / 搞掂 / 搞砸) -->
+    <div id="status-banner" class="status-banner hidden">
+      <div class="banner-inner">
+        <div id="banner-title" class="banner-title">搞掂</div>
+        <div id="banner-sub" class="banner-sub"></div>
+        <div id="banner-actions" class="banner-actions"></div>
+      </div>
+    </div>
+
+  </body>
+</html>

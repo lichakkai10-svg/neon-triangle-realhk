@@ -1,0 +1,35 @@
+{
+  "version": 2,
+  "models": {
+    "nightwolf_r34": {
+      "url": "./models/nightwolf_r34.glb",
+      "scale": 1.0,
+      "credit": "Neon Triangle Original Blender SubD Sculpt"
+    },
+    "red_crown_taxi": {
+      "url": "./models/red_crown_taxi.glb",
+      "scale": 1.0,
+      "credit": "Neon Triangle Original Blender SubD Sculpt"
+    },
+    "police_cruiser": {
+      "url": "./models/police_cruiser.glb",
+      "scale": 1.0,
+      "credit": "Neon Triangle Original Blender SubD Sculpt"
+    },
+    "protagonist_kit": {
+      "url": "./models/protagonist_kit.glb",
+      "scale": 1.0,
+      "credit": "Neon Triangle Original Blender SubD Sculpt"
+    },
+    "protagonist_fai": {
+      "url": "./models/protagonist_fai.glb",
+      "scale": 1.0,
+      "credit": "Neon Triangle Original Blender SubD Sculpt"
+    },
+    "protagonist_wentao": {
+      "url": "./models/protagonist_wentao.glb",
+      "scale": 1.0,
+      "credit": "Neon Triangle Original Blender SubD Sculpt"
+    }
+  }
+}
