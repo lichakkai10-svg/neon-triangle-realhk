@@ -225,9 +225,9 @@ export class GameEngine {
           if (reg instanceof HKMacauRegion) {
             reg.set3DTilesMode(mode);
             const labels = {
-              buildings: '全港 Open3Dhk 單體建築 3D Tiles（實景貼圖）',
-              photomesh: '全港 Open3Dhk 傾斜航拍實景 3D Tiles（連山坡樹木）',
-              off: '離線輕量模式（本地模型）',
+              off: '實景相片貼圖＋200+ 政府實景大廈（預設全彩模式）',
+              photomesh: '全港 Open3Dhk 傾斜航拍實景 3D Tiles（連山坡樹木天台）',
+              buildings: '全港 3D-BIT00 純白結構模型（地政總署 3DSD）',
             } as const;
             this.hud.showToast(`已切換：${labels[mode]}`, 3.5);
           }

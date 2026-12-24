@@ -162,24 +162,32 @@ export class PBRTextureFactory {
 
       if (style === 'hk_glass' || style === 'tw_101') {
         suite = 'hk_glass_facade';
-        tint = style === 'tw_101' ? '#bce8e0' : '#dceaff';
-        metalness = 0.82;
-        roughness = 0.18;
-        nightIntensity = 1.6;
+        tint = style === 'tw_101' ? '#bce8e0' : '#edf4ff';
+        metalness = 0.58;
+        roughness = 0.24;
+        nightIntensity = 1.35;
         repY = 2;
-      } else if (style === 'hk_tonglau' || style === 'hk_hblock') {
+      } else if (style === 'hk_tonglau') {
         suite = 'hk_tonglau_facade';
-        tint = style === 'hk_hblock' ? '#dbe3df' : '#ffffff';
-        metalness = 0.12;
-        roughness = 0.75;
+        tint = '#ffffff';
+        metalness = 0.08;
+        roughness = 0.78;
+        nightIntensity = 1.15;
+        repY = 2;
+      } else if (style === 'hk_hblock') {
+        suite = 'hk_hblock_facade';
+        tint = '#f2f5f3';
+        metalness = 0.08;
+        roughness = 0.76;
         nightIntensity = 1.15;
         repY = 2;
       } else if (style === 'hk_industrial') {
-        suite = 'hk_tonglau_facade';
-        tint = '#9aa6b4';
-        metalness = 0.28;
-        roughness = 0.8;
-        nightIntensity = 0.85;
+        suite = 'hk_commercial_facade';
+        tint = '#e4ebf5';
+        metalness = 0.42;
+        roughness = 0.36;
+        nightIntensity = 1.45;
+        repY = 2;
       } else if (style === 'macau_gold') {
         suite = 'macau_gold_facade';
         tint = '#ffe8b8';

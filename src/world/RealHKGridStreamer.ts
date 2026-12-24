@@ -171,6 +171,9 @@ export class RealHKGridStreamer {
   private roofMat: THREE.MeshStandardMaterial;
   private roadMat: THREE.MeshStandardMaterial;
   private highwayMat: THREE.MeshStandardMaterial;
+  private intersectionMat: THREE.MeshStandardMaterial;
+  private sidewalkMat: THREE.MeshStandardMaterial;
+  private railingMat: THREE.MeshStandardMaterial;
   private viaductMat: THREE.MeshStandardMaterial;
   private poleMat: THREE.MeshStandardMaterial;
   private landMat: THREE.MeshStandardMaterial;
@@ -206,11 +209,11 @@ export class RealHKGridStreamer {
       const baseMat = this.textures.getFacadeMaterial(st);
       const m = baseMat.clone();
       m.vertexColors = true;
-      // Keep architectural glass crisp & realistic (avoid screaming mirror glare)
-      m.metalness = idx === 0 ? 0.32 : 0.08;
-      m.roughness = idx === 0 ? 0.28 : 0.76;
-      m.envMapIntensity = idx === 0 ? 0.85 : 0.45;
-      m.emissiveIntensity = idx === 0 ? 0.55 : 0.35;
+      // Preserve crisp photographic facades with realistic glass/concrete roughness balance
+      m.metalness = idx === 0 ? 0.34 : idx === 3 ? 0.28 : 0.08;
+      m.roughness = idx === 0 ? 0.28 : idx === 3 ? 0.42 : 0.78;
+      m.envMapIntensity = idx === 0 ? 0.75 : 0.42;
+      m.emissiveIntensity = idx === 0 ? 0.62 : 0.45;
       return m;
     });
 
@@ -221,6 +224,21 @@ export class RealHKGridStreamer {
     });
     this.roadMat = this.createThemedRoadMaterial(false);
     this.highwayMat = this.createThemedRoadMaterial(true);
+    this.intersectionMat = new THREE.MeshStandardMaterial({
+      color: theme === 'macau' ? '#4a4845' : '#202630',
+      roughness: 0.46,
+      metalness: 0.12,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+    });
+    this.sidewalkMat = this.createSidewalkPaverMaterial();
+    this.railingMat = new THREE.MeshStandardMaterial({
+      color: '#d8e0e8',
+      roughness: 0.42,
+      metalness: 0.48,
+      side: THREE.DoubleSide,
+    });
     this.viaductMat = new THREE.MeshStandardMaterial({
       color: '#636c78',
       roughness: 0.82,
@@ -231,20 +249,67 @@ export class RealHKGridStreamer {
       roughness: 0.55,
       metalness: 0.55,
     });
-    this.landMat = new THREE.MeshStandardMaterial({
-      color: theme === 'macau' ? '#6b655c' : theme === 'taiwan' ? '#4f555e' : '#4a525e',
-      roughness: 0.88,
-      metalness: 0.04,
-      polygonOffset: true,
-      polygonOffsetFactor: 2,
-      polygonOffsetUnits: 2,
-    });
+    this.landMat = this.createSidewalkPaverMaterial(true);
     this.neonSignMat = new THREE.MeshStandardMaterial({
       color: '#ffffff',
       emissive: '#ffffff',
       emissiveIntensity: 1.55,
       roughness: 0.25,
       vertexColors: true,
+    });
+  }
+
+  private createSidewalkPaverMaterial(isBackgroundPad = false): THREE.MeshStandardMaterial {
+    if (typeof document === 'undefined') {
+      return new THREE.MeshStandardMaterial({ color: '#5c636e', roughness: 0.82 });
+    }
+    const c = document.createElement('canvas');
+    c.width = 256;
+    c.height = 256;
+    const ctx = c.getContext('2d');
+    if (ctx) {
+      // Iconic Hong Kong interlocking Eco-Paver footpath tiles (行人路磚)
+      ctx.fillStyle = this.theme === 'macau' ? '#7a7266' : isBackgroundPad ? '#4b525c' : '#6e7580';
+      ctx.fillRect(0, 0, 256, 256);
+      const bw = 32;
+      const bh = 16;
+      for (let row = 0; row < 256 / bh; row++) {
+        const y = row * bh;
+        const off = (row % 2) * (bw / 2);
+        for (let col = -1; col <= 256 / bw; col++) {
+          const x = col * bw + off;
+          const h = ((row * 31 + col * 17) & 7);
+          if (this.theme === 'macau') {
+            ctx.fillStyle = h < 3 ? '#8c8376' : '#655e53';
+          } else {
+            const base = isBackgroundPad ? 78 : 114;
+            const v = base + (h - 3) * 4;
+            ctx.fillStyle = `rgb(${v},${v + 2},${v + 5})`;
+          }
+          ctx.fillRect(x + 1, y + 1, bw - 2, bh - 2);
+        }
+      }
+      if (!isBackgroundPad) {
+        // Subtle granite curb edge highlight along U=0
+        ctx.fillStyle = '#9aa3ae';
+        ctx.fillRect(0, 0, 14, 256);
+        ctx.fillStyle = '#3f4650';
+        ctx.fillRect(14, 0, 3, 256);
+      }
+    }
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.anisotropy = 4;
+    this.ownedTextures.push(tex);
+    return new THREE.MeshStandardMaterial({
+      map: tex,
+      roughness: 0.84,
+      metalness: 0.06,
+      polygonOffset: isBackgroundPad,
+      polygonOffsetFactor: isBackgroundPad ? 2 : 0,
+      polygonOffsetUnits: isBackgroundPad ? 2 : 0,
     });
   }
 
@@ -270,11 +335,11 @@ export class RealHKGridStreamer {
           }
         }
         ctx.fillStyle = '#d4c9b2';
-        ctx.fillRect(0, 0, 8, 256);
-        ctx.fillRect(248, 0, 8, 256);
+        ctx.fillRect(0, 0, 6, 256);
+        ctx.fillRect(250, 0, 6, 256);
       } else {
-        // Crisp urban asphalt base
-        ctx.fillStyle = isHighway ? '#1d222a' : '#242a34';
+        // Sleek urban asphalt base
+        ctx.fillStyle = isHighway ? '#1e242d' : '#232933';
         ctx.fillRect(0, 0, 256, 256);
         for (let i = 0; i < 420; i++) {
           const gx = (i * 73) % 256;
@@ -283,46 +348,42 @@ export class RealHKGridStreamer {
           ctx.fillRect(gx, gy, 2, 2);
         }
 
-        // Raised granite kerb strips
-        ctx.fillStyle = '#606976';
-        ctx.fillRect(0, 0, 8, 256);
-        ctx.fillRect(248, 0, 8, 256);
-
         if (this.theme === 'taiwan') {
-          // Taiwan RHD road markings: solid white outer lines + double yellow center divider
-          ctx.fillStyle = 'rgba(240, 245, 250, 0.85)';
-          ctx.fillRect(14, 0, 4, 256);
-          ctx.fillRect(238, 0, 4, 256);
+          // Taiwan RHD road markings: crisp white outer lines + double yellow center divider
+          ctx.fillStyle = 'rgba(240, 245, 250, 0.82)';
+          ctx.fillRect(10, 0, 4, 256);
+          ctx.fillRect(242, 0, 4, 256);
           ctx.fillStyle = '#eab826';
           ctx.fillRect(123, 0, 3, 256);
           ctx.fillRect(129, 0, 3, 256);
           if (isHighway) {
-            ctx.fillStyle = 'rgba(240, 245, 250, 0.82)';
+            ctx.fillStyle = 'rgba(240, 245, 250, 0.78)';
             for (let y = 12; y < 256; y += 64) {
               ctx.fillRect(68, y, 4, 34);
               ctx.fillRect(184, y, 4, 34);
             }
           }
+        } else if (isHighway) {
+          // HK expressways (Harcourt Rd, Connaught Rd, Lung Wo Rd): sleek white edge lines + clean dashed lanes
+          ctx.fillStyle = 'rgba(235, 240, 248, 0.72)';
+          ctx.fillRect(6, 0, 3, 256);
+          ctx.fillRect(247, 0, 3, 256);
+          ctx.fillStyle = 'rgba(242, 246, 252, 0.85)';
+          for (let y = 12; y < 256; y += 64) {
+            ctx.fillRect(86, y, 4, 34);
+            ctx.fillRect(166, y, 4, 34);
+          }
         } else {
-          // Hong Kong / Macau expressway: iconic Double Yellow Lines (雙黃線) + white dashed lanes
-          ctx.fillStyle = '#e5b82e';
-          ctx.fillRect(11, 0, 3, 256);
-          ctx.fillRect(16, 0, 3, 256);
-          ctx.fillRect(237, 0, 3, 256);
-          ctx.fillRect(242, 0, 3, 256);
+          // HK urban streets: subtle yellow no-stopping kerb lines + clean dashed white centerline
+          ctx.fillStyle = 'rgba(229, 184, 46, 0.75)';
+          ctx.fillRect(6, 0, 2, 256);
+          ctx.fillRect(10, 0, 2, 256);
+          ctx.fillRect(244, 0, 2, 256);
+          ctx.fillRect(248, 0, 2, 256);
 
-          ctx.fillStyle = 'rgba(242, 246, 252, 0.88)';
-          if (isHighway) {
-            ctx.fillRect(124, 0, 3, 256);
-            ctx.fillRect(129, 0, 3, 256);
-            for (let y = 12; y < 256; y += 64) {
-              ctx.fillRect(68, y, 4, 34);
-              ctx.fillRect(184, y, 4, 34);
-            }
-          } else {
-            for (let y = 16; y < 256; y += 64) {
-              ctx.fillRect(126, y, 4, 34);
-            }
+          ctx.fillStyle = 'rgba(242, 246, 252, 0.82)';
+          for (let y = 16; y < 256; y += 64) {
+            ctx.fillRect(126, y, 4, 34);
           }
         }
       }
@@ -620,26 +681,117 @@ export class RealHKGridStreamer {
       group.add(landMesh);
     }
 
-    // 2. Merged Road Ribbons + Elevated Flyover Guardrail Parapets (`elev >= 1`) + Streetlamps
+    // 2. Merged Surface Road Ribbons + Clean Intersection Caps + Raised HK Sidewalks + Pedestrian Railings + Road-Clear Streetlamps
     const streetAcc = createAcc();
     const hwyAcc = createAcc();
+    const junctionAcc = createAcc();
+    const sidewalkAcc = createAcc();
+    const railingAcc = createAcc();
     const viaductAcc = createAcc();
     const poleAcc = createAcc();
     const neonAcc = createAcc(true);
 
-    let lampBudget = 28; // Cap streetlamp count per chunk for crisp silhouette & fast batching
+    // Filter out underground tunnel roads (e.g., Central-Wan Chai Bypass Tunnel) so they never slice across surface streets!
+    // Keep cross-harbour sea tunnel corridors (Red/West Tunnel under Victoria Harbour) drivable.
+    const surfaceRoads: Array<{ rIdx: number; road: StreamedRoad }> = [];
+    const surfaceSegs: Array<{
+      rIdx: number;
+      x0: number;
+      z0: number;
+      x1: number;
+      z1: number;
+      halfW: number;
+    }> = [];
 
-    const chunkRoadBias = (((data.cx * 7 + data.cz * 13) & 3) * 0.004);
     for (let rIdx = 0; rIdx < data.roads.length; rIdx++) {
       const road = data.roads[rIdx];
+      if (road.points.length < 2) continue;
+      if (road.elev < 0) {
+        const mid = road.points[Math.floor(road.points.length / 2)];
+        const isHarbourTunnel = this.theme === 'hk' && mid[1] < -260 && mid[1] > -1480;
+        if (!isHarbourTunnel) continue;
+      }
+      surfaceRoads.push({ rIdx, road });
+      const hw = road.width * 0.5;
+      for (let i = 0; i < road.points.length - 1; i++) {
+        const [x0, z0] = road.points[i];
+        const [x1, z1] = road.points[i + 1];
+        if (Math.hypot(x1 - x0, z1 - z0) >= 0.25) {
+          surfaceSegs.push({ rIdx, x0, z0, x1, z1, halfW: hw });
+        }
+      }
+    }
+
+    // Exact point-to-all-surface-roads clearance helper (guarantees ZERO lamps, sidewalks, or railings ever land on asphalt!)
+    const isClearOfAllRoads = (px: number, pz: number, extraMargin: number): boolean => {
+      for (let s = 0; s < surfaceSegs.length; s++) {
+        const seg = surfaceSegs[s];
+        const lim = seg.halfW + extraMargin;
+        if (distToSegSq(px, pz, seg.x0, seg.z0, seg.x1, seg.z1) < lim * lim) {
+          return false;
+        }
+      }
+      return true;
+    };
+
+    // Detect multi-road junctions (2+ distinct roads meeting within 12m grid cell) to cap crossing lines cleanly
+    const juncBuckets = new Map<string, { sumX: number; sumZ: number; count: number; maxHalfW: number; roadIds: Set<number> }>();
+    for (const { rIdx, road } of surfaceRoads) {
+      if (road.elev >= 1) continue;
+      const hw = road.width * 0.5;
       const pts = road.points;
-      if (pts.length < 2) continue;
+      for (let i = 0; i < pts.length; i++) {
+        const [px, pz] = pts[i];
+        const bx = Math.round(px / 12);
+        const bz = Math.round(pz / 12);
+        const bk = `${bx}_${bz}`;
+        let b = juncBuckets.get(bk);
+        if (!b) {
+          b = { sumX: 0, sumZ: 0, count: 0, maxHalfW: hw, roadIds: new Set<number>() };
+          juncBuckets.set(bk, b);
+        }
+        b.sumX += px;
+        b.sumZ += pz;
+        b.count++;
+        if (hw > b.maxHalfW) b.maxHalfW = hw;
+        b.roadIds.add(rIdx);
+      }
+    }
+
+    // Stamp clean dark-asphalt circular junction pads over intersections so yellow/white lines never form messy X-crossings
+    const juncY = 0.275;
+    for (const b of juncBuckets.values()) {
+      if (b.roadIds.size < 2) continue;
+      const cxJ = b.sumX / b.count;
+      const czJ = b.sumZ / b.count;
+      const rad = Math.min(14, b.maxHalfW * 1.18);
+      const segs = 12;
+      const centerIdx = junctionAcc.pos.length / 3;
+      junctionAcc.pos.push(cxJ, juncY, czJ);
+      junctionAcc.norm.push(0, 1, 0);
+      junctionAcc.uv.push(0.5, 0.5);
+      for (let k = 0; k < segs; k++) {
+        const a = (k / segs) * Math.PI * 2;
+        junctionAcc.pos.push(cxJ + Math.cos(a) * rad, juncY, czJ + Math.sin(a) * rad);
+        junctionAcc.norm.push(0, 1, 0);
+        junctionAcc.uv.push(0.5 + Math.cos(a) * 0.5, 0.5 + Math.sin(a) * 0.5);
+      }
+      for (let k = 0; k < segs; k++) {
+        const nxt = (k + 1) % segs;
+        junctionAcc.idx.push(centerIdx, centerIdx + 1 + nxt, centerIdx + 1 + k);
+      }
+    }
+
+    let lampBudget = 24;
+    const chunkRoadBias = (((data.cx * 7 + data.cz * 13) & 3) * 0.004);
+    for (const { rIdx, road } of surfaceRoads) {
+      const pts = road.points;
       const acc = road.isHighway ? hwyAcc : streetAcc;
       const halfW = road.width * 0.5;
       const isFlyover = road.elev >= 1;
-      // Distinct per-road + alternating per-segment height stagger eliminates all Z-fighting at intersections & polyline joints!
+      // Distinct per-road + alternating per-segment height stagger eliminates all Z-fighting at intersections & polyline joints
       const microY = (rIdx % 16) * 0.007 + chunkRoadBias;
-      const roadBaseY = (isFlyover ? 0.36 : road.isHighway ? 0.18 : 0.04) + microY;
+      const roadBaseY = (isFlyover ? 0.36 : road.isHighway ? 0.16 : 0.04) + microY;
       let accLen = 0;
 
       for (let i = 0; i < pts.length - 1; i++) {
@@ -651,16 +803,20 @@ export class RealHKGridStreamer {
         if (segLen < 0.25) continue;
 
         const y = roadBaseY + (i & 1) * 0.0035;
-        const rx = (-dz / segLen) * halfW;
-        const rz = (dx / segLen) * halfW;
+        const ux = dx / segLen;
+        const uz = dz / segLen;
+        const nx = -uz; // right-side unit normal
+        const nz = ux;
+        const rx = nx * halfW;
+        const rz = nz * halfW;
 
         const base = acc.pos.length / 3;
         const v0 = accLen / 16;
         const v1 = (accLen + segLen) / 16;
         accLen += segLen;
 
-        const ex = (dx / segLen) * 0.18;
-        const ez = (dz / segLen) * 0.18;
+        const ex = ux * 0.18;
+        const ez = uz * 0.18;
 
         acc.pos.push(
           x0 - ex - rx, y, z0 - ez - rz,
@@ -680,32 +836,162 @@ export class RealHKGridStreamer {
             const ox1 = x1 + rx * side * 1.03;
             const oz1 = z1 + rz * side * 1.03;
             const vb = viaductAcc.pos.length / 3;
-            const nx = (rx / halfW) * side;
-            const nz = (rz / halfW) * side;
+            const bnx = nx * side;
+            const bnz = nz * side;
             viaductAcc.pos.push(
               ox0, y, oz0,
               ox1, y, oz1,
               ox1, y + 1.05, oz1,
               ox0, y + 1.05, oz0
             );
-            viaductAcc.norm.push(nx, 0, nz, nx, 0, nz, nx, 0, nz, nx, 0, nz);
+            viaductAcc.norm.push(bnx, 0, bnz, bnx, 0, bnz, bnx, 0, bnz, bnx, 0, bnz);
             viaductAcc.uv.push(0, 0, 1, 0, 1, 1, 0, 1);
             viaductAcc.idx.push(vb, vb + 1, vb + 2, vb, vb + 2, vb + 3);
           }
+          continue;
         }
 
-        // Overhead Streetlamps along major roads (merged into chunk pole & light batch)
-        if (lampBudget > 0 && segLen >= 28 && (road.isHighway || i % 2 === 0)) {
-          lampBudget--;
-          const mx = (x0 + x1) * 0.5 + rx * 1.08;
-          const mz = (z0 + z1) * 0.5 + rz * 1.08;
-          pushBox(poleAcc, mx, y + 3.8, mz, 0.22, 7.6, 0.22);
-          // Cantilever arm reaching over lane
-          const armX = mx - (rx / halfW) * 1.3;
-          const armZ = mz - (rz / halfW) * 1.3;
-          pushBox(poleAcc, (mx + armX) * 0.5, y + 7.55, (mz + armZ) * 0.5, 0.16, 0.14, 2.2);
-          // Warm glowing LED fixture head
-          pushBox(neonAcc, armX, y + 7.42, armZ, 0.65, 0.16, 0.45, [1.0, 0.88, 0.65]);
+        // Raised Hong Kong Interlocking-Brick Sidewalks (+0.20m curb) & Classic White Pedestrian Railings (行人路＋欄杆)
+        if (segLen >= 7) {
+          const swWidth = 2.6;
+          const swY = 0.22;
+          const trim = Math.min(2.2, segLen * 0.16);
+          const sx0 = x0 + ux * trim;
+          const sz0 = z0 + uz * trim;
+          const sx1 = x1 - ux * trim;
+          const sz1 = z1 - uz * trim;
+          const swLen = segLen - trim * 2;
+
+          if (swLen >= 4) {
+            for (const side of [-1, 1]) {
+              const testOff = halfW + 1.5;
+              const tMidX = (sx0 + sx1) * 0.5 + nx * side * testOff;
+              const tMidZ = (sz0 + sz1) * 0.5 + nz * side * testOff;
+              const tStartX = sx0 + nx * side * testOff;
+              const tStartZ = sz0 + nz * side * testOff;
+              const tEndX = sx1 + nx * side * testOff;
+              const tEndZ = sz1 + nz * side * testOff;
+
+              // Only build sidewalk on true outer verge clear of ALL other lanes & junctions!
+              if (
+                isClearOfAllRoads(tMidX, tMidZ, 0.35) &&
+                isClearOfAllRoads(tStartX, tStartZ, 0.25) &&
+                isClearOfAllRoads(tEndX, tEndZ, 0.25)
+              ) {
+                const inOff = halfW + 0.12;
+                const outOff = halfW + 0.12 + swWidth;
+                const ix0 = sx0 + nx * side * inOff;
+                const iz0 = sz0 + nz * side * inOff;
+                const ix1 = sx1 + nx * side * inOff;
+                const iz1 = sz1 + nz * side * inOff;
+                const ox0 = sx0 + nx * side * outOff;
+                const oz0 = sz0 + nz * side * outOff;
+                const ox1 = sx1 + nx * side * outOff;
+                const oz1 = sz1 + nz * side * outOff;
+
+                // Top brick surface
+                const sb = sidewalkAcc.pos.length / 3;
+                const sv = swLen / 3.2;
+                if (side > 0) {
+                  sidewalkAcc.pos.push(
+                    ix0, swY, iz0,
+                    ox0, swY, oz0,
+                    ox1, swY, oz1,
+                    ix1, swY, iz1
+                  );
+                } else {
+                  sidewalkAcc.pos.push(
+                    ox0, swY, oz0,
+                    ix0, swY, iz0,
+                    ix1, swY, iz1,
+                    ox1, swY, oz1
+                  );
+                }
+                sidewalkAcc.norm.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
+                sidewalkAcc.uv.push(0, 0, 1, 0, 1, sv, 0, sv);
+                sidewalkAcc.idx.push(sb, sb + 1, sb + 2, sb, sb + 2, sb + 3);
+
+                // Vertical granite curb face facing the roadway (石壆)
+                const cb = sidewalkAcc.pos.length / 3;
+                const cnx = -nx * side;
+                const cnz = -nz * side;
+                if (side > 0) {
+                  sidewalkAcc.pos.push(
+                    ix0, 0.0, iz0,
+                    ix1, 0.0, iz1,
+                    ix1, swY, iz1,
+                    ix0, swY, iz0
+                  );
+                } else {
+                  sidewalkAcc.pos.push(
+                    ix1, 0.0, iz1,
+                    ix0, 0.0, iz0,
+                    ix0, swY, iz0,
+                    ix1, swY, iz1
+                  );
+                }
+                sidewalkAcc.norm.push(cnx, 0, cnz, cnx, 0, cnz, cnx, 0, cnz, cnx, 0, cnz);
+                sidewalkAcc.uv.push(0, 0, 0.05, 0, 0.05, sv, 0, sv);
+                sidewalkAcc.idx.push(cb, cb + 1, cb + 2, cb, cb + 2, cb + 3);
+
+                // Classic Hong Kong white steel pedestrian guardrails (白色馬路欄杆) along wider thoroughfares
+                if (swLen >= 10 && (road.width >= 9 || road.isHighway)) {
+                  const rOff = halfW + 0.55;
+                  const rx0 = sx0 + nx * side * rOff;
+                  const rz0 = sz0 + nz * side * rOff;
+                  const rx1 = sx1 + nx * side * rOff;
+                  const rz1 = sz1 + nz * side * rOff;
+                  // Top & mid horizontal rails (thin 2-sided quad strip)
+                  for (const rH of [swY + 0.92, swY + 0.54]) {
+                    const rb = railingAcc.pos.length / 3;
+                    railingAcc.pos.push(
+                      rx0, rH - 0.035, rz0,
+                      rx1, rH - 0.035, rz1,
+                      rx1, rH + 0.035, rz1,
+                      rx0, rH + 0.035, rz0
+                    );
+                    railingAcc.norm.push(cnx, 0, cnz, cnx, 0, cnz, cnx, 0, cnz, cnx, 0, cnz);
+                    railingAcc.uv.push(0, 0, 1, 0, 1, 1, 0, 1);
+                    railingAcc.idx.push(rb, rb + 1, rb + 2, rb, rb + 2, rb + 3);
+                  }
+                  // Vertical stanchion posts every ~4.5m
+                  const postCount = Math.min(8, Math.max(2, Math.floor(swLen / 4.5)));
+                  for (let pk = 0; pk <= postCount; pk++) {
+                    const t = pk / postCount;
+                    pushBox(
+                      railingAcc,
+                      rx0 + (rx1 - rx0) * t,
+                      swY + 0.48,
+                      rz0 + (rz1 - rz0) * t,
+                      0.07,
+                      0.96,
+                      0.07
+                    );
+                  }
+                }
+              }
+            }
+          }
+        }
+
+        // Overhead Streetlamps — strictly verified clear of EVERY road & junction (ZERO lamps on asphalt!)
+        if (lampBudget > 0 && segLen >= 26 && (road.isHighway || i % 2 === 0)) {
+          const midX = (x0 + x1) * 0.5;
+          const midZ = (z0 + z1) * 0.5;
+          for (const side of [1, -1]) {
+            const mx = midX + nx * side * (halfW + 1.35);
+            const mz = midZ + nz * side * (halfW + 1.35);
+            if (isClearOfAllRoads(mx, mz, 1.15)) {
+              lampBudget--;
+              pushBox(poleAcc, mx, 0.22 + 3.8, mz, 0.22, 7.6, 0.22);
+              // Cantilever arm reaching cleanly over road edge
+              const armX = mx - nx * side * 1.45;
+              const armZ = mz - nz * side * 1.45;
+              pushBox(poleAcc, (mx + armX) * 0.5, 0.22 + 7.55, (mz + armZ) * 0.5, 0.16, 0.14, 1.9);
+              pushBox(neonAcc, armX, 0.22 + 7.42, armZ, 0.65, 0.16, 0.45, [1.0, 0.88, 0.65]);
+              break;
+            }
+          }
         }
       }
     }
@@ -721,6 +1007,22 @@ export class RealHKGridStreamer {
       const m = new THREE.Mesh(hwyGeo, this.highwayMat);
       m.receiveShadow = true;
       group.add(m);
+    }
+    const juncGeo = accToGeometry(junctionAcc);
+    if (juncGeo) {
+      const m = new THREE.Mesh(juncGeo, this.intersectionMat);
+      m.receiveShadow = true;
+      group.add(m);
+    }
+    const swGeo = accToGeometry(sidewalkAcc);
+    if (swGeo) {
+      const m = new THREE.Mesh(swGeo, this.sidewalkMat);
+      m.receiveShadow = true;
+      group.add(m);
+    }
+    const railGeo = accToGeometry(railingAcc);
+    if (railGeo) {
+      group.add(new THREE.Mesh(railGeo, this.railingMat));
     }
     const viaductGeo = accToGeometry(viaductAcc);
     if (viaductGeo) {
@@ -1066,6 +1368,9 @@ export class RealHKGridStreamer {
     this.roofMat.dispose();
     this.roadMat.dispose();
     this.highwayMat.dispose();
+    this.intersectionMat.dispose();
+    this.sidewalkMat.dispose();
+    this.railingMat.dispose();
     this.viaductMat.dispose();
     this.poleMat.dispose();
     this.landMat.dispose();

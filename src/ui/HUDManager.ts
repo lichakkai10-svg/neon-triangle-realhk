@@ -409,23 +409,23 @@ export class HUDManager {
   }): void {
     const tilesStatus =
       state.hk3dTilesMode === 'off'
-        ? '目前：離線本地模型模式'
+        ? '目前：實景相片貼圖建築＋200+ 地政總署單體實景 3D 地標（預設・全彩實景）'
         : state.hk3dTilesLoadedCount > 0
-          ? `✅ 已即時連線香港地政總署 Open3Dhk（已串流 ${state.hk3dTilesLoadedCount} 塊實景 3D 瓦片）`
+          ? `✅ 已即時連線香港地政總署 Open3Dhk（已串流 ${state.hk3dTilesLoadedCount} 塊 3D Tiles 瓦片）`
           : '⏳ 正在連線香港地政總署 Open3Dhk 串流全港 3D 瓦片…';
     this.openModalShell(
       '系統設定與天氣控制（無作弊傳送・純沉浸探索）',
-      `${tilesStatus}。隨時切換全港 Open3Dhk 模式、畫質分級或打風天氣。`,
+      `${tilesStatus}。隨時切換全港建築貼圖模式、畫質分級或打風天氣。`,
       (container) => {
-        // HKSAR Open3Dhk Live 3D Tiles selector
+        // HKSAR Open3Dhk 3D Model mode selector
         const t3Row = document.createElement('div');
         t3Row.className = 'setting-row';
-        t3Row.innerHTML = '<span>全港 Open3Dhk 政府 3D 模型</span>';
+        t3Row.innerHTML = '<span>全港 3D 建築外觀模式</span>';
         const t3Sel = document.createElement('select');
         for (const [val, label] of [
-          ['buildings', '全港單體建築 3D Tiles（預設・實景貼圖）'],
-          ['photomesh', '全港傾斜航拍實景（連山坡樹木天台）'],
-          ['off', '離線輕量模式（本地模型最慳電）'],
+          ['off', '實景相片貼圖＋200+ 政府實景大廈（預設推薦）'],
+          ['photomesh', '全港 Open3Dhk 傾斜航拍實景（連山坡樹木天台）'],
+          ['buildings', '全港 3D-BIT00 純白結構模型（地政總署 3DSD）'],
         ] as const) {
           const opt = document.createElement('option');
           opt.value = val;

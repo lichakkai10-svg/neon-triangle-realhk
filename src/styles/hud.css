@@ -506,15 +506,15 @@ button:active {
 
 .phone-call-card {
   position: fixed;
-  top: calc(var(--safe-t) + 54px);
+  top: calc(var(--safe-t) + 84px);
   left: calc(var(--safe-l) + 10px);
   z-index: 35;
   pointer-events: auto;
-  width: min(264px, 66vw);
+  width: min(228px, 55vw);
   background: rgba(16, 22, 32, 0.94);
   border: 1px solid var(--cyan);
   border-radius: 8px;
-  padding: 10px 12px;
+  padding: 9px 11px;
   box-shadow: 0 6px 22px rgba(0, 0, 0, 0.52);
 }
 .call-caller {

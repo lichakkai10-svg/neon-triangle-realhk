@@ -81,7 +81,7 @@ export class HK3DTilesStreamer {
   private ktx2Loader: KTX2Loader | null = null;
   private renderer: THREE.WebGLRenderer | null = null;
   private camera: THREE.Camera | null = null;
-  private mode: HK3DTilesMode = 'buildings';
+  private mode: HK3DTilesMode = 'off';
   private quality: QualityPreset = 'medium';
   private loadedModelCount = 0;
   private liveReported = false;
@@ -163,56 +163,44 @@ export class HK3DTilesStreamer {
       },
     } as never);
 
-    // 2. Register KTX2Loader for hardware-compressed ASTC/ETC2 Basis textures in HKSAR b3dm tiles
+    // 2. Register KTX2Loader + implicit KTX2 plugin (for F2 photomesh tiles whose images use mimeType="image/ktx2" without KHR_texture_basisu)
     const ktx2 = this.ktx2Loader;
+    const implicitKtx2Plugin = (parser: unknown) => {
+      const p = parser as {
+        json: {
+          textures?: Array<{ source?: number; extensions?: Record<string, unknown> }>;
+          images?: Array<{ mimeType?: string; uri?: string; bufferView?: number }>;
+        };
+        loadTextureImage: (
+          textureIndex: number,
+          sourceIndex: number,
+          loader: KTX2Loader
+        ) => Promise<THREE.Texture>;
+      };
+      return {
+        name: 'HK_IMPLICIT_KTX2',
+        loadTexture(textureIndex: number) {
+          const texDef = p.json.textures?.[textureIndex];
+          if (!texDef || texDef.extensions?.KHR_texture_basisu) return null;
+          const srcIdx = texDef.source;
+          if (srcIdx === undefined) return null;
+          const imgDef = p.json.images?.[srcIdx];
+          const isKtx2 =
+            imgDef?.mimeType === 'image/ktx2' ||
+            (typeof imgDef?.uri === 'string' && /\.ktx2(\?|$)/i.test(imgDef.uri));
+          if (!isKtx2) return null;
+          return p.loadTextureImage(textureIndex, srcIdx, ktx2);
+        },
+      };
+    };
+
     tiles.registerPlugin(
       new GLTFExtensionsPlugin({
         ktxLoader: ktx2,
-      })
+        autoDispose: false,
+        plugins: [implicitKtx2Plugin as never],
+      } as never)
     );
-
-    // 3. Patch GLTFLoader so F2 photomesh tiles (which tag images with mimeType="image/ktx2" without KHR_texture_basisu)
-    //    also decode cleanly via KTX2Loader!
-    const origGetHandler = tiles.manager.getHandler.bind(tiles.manager);
-    tiles.manager.getHandler = (file: string) => {
-      const rawHandler = origGetHandler(file);
-      const handler = rawHandler as unknown as {
-        register?: (cb: (parser: unknown) => unknown) => void;
-        __hkKtx2Patched?: boolean;
-      } | null;
-      if (handler && typeof handler.register === 'function' && !handler.__hkKtx2Patched) {
-        handler.__hkKtx2Patched = true;
-        handler.register((parser: unknown) => {
-          const p = parser as {
-            json: {
-              textures?: Array<{ source?: number; extensions?: Record<string, unknown> }>;
-              images?: Array<{ mimeType?: string; uri?: string; bufferView?: number }>;
-            };
-            loadTextureImage: (
-              textureIndex: number,
-              sourceIndex: number,
-              loader: KTX2Loader
-            ) => Promise<THREE.Texture>;
-          };
-          return {
-            name: 'HK_IMPLICIT_KTX2',
-            loadTexture(textureIndex: number) {
-              const texDef = p.json.textures?.[textureIndex];
-              if (!texDef || texDef.extensions?.KHR_texture_basisu) return null;
-              const srcIdx = texDef.source;
-              if (srcIdx === undefined) return null;
-              const imgDef = p.json.images?.[srcIdx];
-              const isKtx2 =
-                imgDef?.mimeType === 'image/ktx2' ||
-                (typeof imgDef?.uri === 'string' && /\.ktx2(\?|$)/i.test(imgDef.uri));
-              if (!isKtx2) return null;
-              return p.loadTextureImage(textureIndex, srcIdx, ktx2);
-            },
-          };
-        });
-      }
-      return rawHandler;
-    };
 
     // 4. Calibrate exact ECEF -> HK1980 game transform (Central street level at Y=0)
     //    In HK, WGS84 ellipsoidal height = HKPD - 2.4m; Central waterfront road is ~+4.2m HKPD -> ~+1.8m WGS84.

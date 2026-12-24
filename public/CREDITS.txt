@@ -9,12 +9,16 @@ NEON TRIANGLE (霓虹三角) - ASSET & ATTRIBUTION CREDITS
      Macau Shuttle, Dai-Fei Speedboat, Modified Scooter, Cargo Van, HK Tram, Star Ferry) and
      urban landmarks across HK, Macau, and Taiwan are original procedural PBR Three.js models.
 
-2. Photorealistic PBR Texture Suites & Signage
-   - public/textures/ contains 6 bespoke 1024x1024 4-map PBR texture suites (Albedo, Sobel Normal,
-     Roughness/Wet Puddle, and Window Emissive) for HK Wet Asphalt, Central Glass Curtain Wall,
-     Mong Kok Tong Lau, Macau Calcada Cobblestone, Cotai Luxury Gold, and Taiwan Ceramic Tiles.
-   - Bilingual Hong Kong, Portuguese-Chinese Macau, and Taiwan road/neon signage are generated
-     procedurally via HTML5 Canvas.
+2. Photorealistic PBR Texture Suites & Real Hong Kong Building Photographs
+   - public/textures/ contains real Hong Kong architectural facade PBR suites derived from open-licensed
+     Wikimedia Commons photographs:
+     * HK Glass Skyscraper (One Hennessy, Wan Chai) & Illuminated Commercial Tower (China Resources
+       Building, Gloucester Rd): Wikimedia Commons (CC0 Public Domain).
+     * HK Tong Lau Residential Facade (Irving Street, Causeway Bay) & HK Public Housing Estate
+       (Lower Ngau Tau Kok Estate): Wikimedia Commons contributors (CC BY-SA 4.0).
+   - Supporting 4-map PBR suites for HK Wet Asphalt, Macau Calcada Cobblestone, Cotai Luxury Gold,
+     and Taiwan Ceramic Tiles, plus procedurally generated bilingual HK/Macau/Taiwan signage and
+     HK interlocking footpath paver bricks.
 
 3. Audio & Radio
    - All engine tones, rain/typhoon ambience, sirens, weapon impacts, and 7-channel

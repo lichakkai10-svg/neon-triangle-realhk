@@ -37,12 +37,17 @@ API_KEY = "ad5940a63bd344c48b0351ef1c7a905e"
 # Target focus points in world (X, Z) meters + max buildings per sheet
 SHEETS = [
     # (sheetNo, focusWorldX, focusWorldZ, maxRadiusM, maxBuildings)
-    ("11-SW-9C", 242.0,   95.0,  520.0, 42),  # Central East / Admiralty (Kit spawn, Harcourt Rd, BOC, AIA, Lippo, BoA!)
-    ("11-SW-8D", -120.0,  60.0,  520.0, 32),  # Central West (IFC, Chater House, Jardine House, HSBC, Cheung Kong!)
-    ("11-SW-9A", 260.0,  -220.0, 420.0, 12),  # Central Harbourfront / Tamar / CITIC
-    ("11-SW-4B", 1215.0, -1790.0, 380.0, 18), # Tsim Sha Tsui West (Haiphong Rd / Harbour City / TST MTR)
-    ("11-SW-5A", 1320.0, -1760.0, 380.0, 16), # Tsim Sha Tsui East (Chungking Mansions / Nathan Rd / iSQUARE)
-    ("11-NW-19D", 1185.0, -4300.0, 420.0, 24),# Mong Kok Core (Nathan Rd / Mong Kok Rd / Sai Yeung Choi St South)
+    ("11-SW-9C", 242.0,    95.0,  520.0, 42),  # Central East / Admiralty (Kit spawn, Harcourt Rd, BOC, AIA, Lippo, BoA!)
+    ("11-SW-9D", 920.0,   120.0,  580.0, 40),  # Harcourt Rd / Lung Wo Rd / Admiralty / Wan Chai North / HKCEC!
+    ("11-SW-10C", 1620.0, 140.0,  560.0, 32),  # Wan Chai / Gloucester Rd / Causeway Bay!
+    ("11-SW-8D", -120.0,   60.0,  520.0, 32),  # Central West (IFC, Chater House, Jardine House, HSBC, Cheung Kong!)
+    ("11-SW-8C", -620.0,   40.0,  460.0, 22),  # Sheung Wan / Shun Tak / Connaught Rd West
+    ("11-SW-9A", 260.0,  -220.0,  420.0, 12),  # Central Harbourfront / Tamar / CITIC
+    ("11-SW-14A", 420.0,  520.0,  450.0, 18),  # Admiralty Pacific Place / Queen's Rd East
+    ("11-SW-4B", 1215.0, -1790.0, 380.0, 18),  # Tsim Sha Tsui West (Haiphong Rd / Harbour City / TST MTR)
+    ("11-SW-5A", 1320.0, -1760.0, 380.0, 16),  # Tsim Sha Tsui East (Chungking Mansions / Nathan Rd / iSQUARE)
+    ("11-NW-24B", 1210.0, -3120.0, 400.0, 18), # Yau Ma Tei / Nathan Rd / Temple St
+    ("11-NW-19D", 1185.0, -4300.0, 420.0, 24), # Mong Kok Core (Nathan Rd / Mong Kok Rd / Sai Yeung Choi St South)
 ]
 
 
@@ -260,14 +265,28 @@ def process_building(sheet_no: str, url: str, bid: str, files_map: dict):
 def main():
     t0 = time.time()
     os.makedirs(OUT_DIR, exist_ok=True)
-    for fn in os.listdir(OUT_DIR):
-        if fn.endswith(".glb") or fn == "manifest.json":
-            os.remove(os.path.join(OUT_DIR, fn))
-
     all_entries = []
     seen_bids = set()
+    existing_sheets = set()
+    manifest_path = os.path.join(OUT_DIR, "manifest.json")
+    if os.path.exists(manifest_path):
+        try:
+            old = json.load(open(manifest_path, "r", encoding="utf-8"))
+            for e in old.get("landmarks", []):
+                glb_path = os.path.join(OUT_DIR, f"{e['id']}.glb")
+                if os.path.exists(glb_path):
+                    all_entries.append(e)
+                    seen_bids.add(e["id"])
+                    if "sheet" in e:
+                        existing_sheets.add(e["sheet"])
+            print(f"Loaded {len(all_entries)} existing photo-textured GLBs across {len(existing_sheets)} sheets.")
+        except Exception:
+            pass
 
     for sheet_no, fx, fz, max_r, max_cnt in SHEETS:
+        if sheet_no in existing_sheets:
+            print(f"[{sheet_no}] Already imported — skipping.")
+            continue
         url = f"https://download.map.gov.hk/api/3d-zip/GLTF/{sheet_no}.zip?key={API_KEY}"
         print(f"[{sheet_no}] Reading remote ZIP central directory via HTTP Range...")
         try:

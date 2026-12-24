@@ -50,8 +50,8 @@ export class LandsDLandmarkStreamer {
 
   private lastCheckX = Number.NaN;
   private lastCheckZ = Number.NaN;
-  private maxRadius = 520;
-  private maxConcurrentLoaded = 28;
+  private maxRadius = 760;
+  private maxConcurrentLoaded = 42;
   private onManifestReady?: (boxes: FootprintRect[]) => void;
 
   constructor(
