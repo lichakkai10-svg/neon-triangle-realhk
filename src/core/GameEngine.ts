@@ -356,6 +356,13 @@ export class GameEngine {
               ? 0.72
               : 0.38;
 
+    // Keep sunlit daylight crisp (minimal milky bloom) while preserving cinematic night glow
+    if (this.bloomPass) {
+      this.bloomPass.strength = day01 > 0.8 ? 0.11 : 0.36;
+      this.bloomPass.threshold = day01 > 0.8 ? 0.96 : 0.86;
+      this.bloomPass.radius = day01 > 0.8 ? 0.22 : 0.45;
+    }
+
     if (this.inMenu) {
       if (region instanceof HKMacauRegion) {
         region.streamAround(242, 29);

@@ -193,13 +193,16 @@ export class HK3DTilesStreamer {
   }
 
   private applyQualityBudgets(tiles: TilesRenderer, quality: QualityPreset): void {
-    // Crisp Google-Earth street-level sharpness near the camera while staying within iPhone Safari RAM
-    tiles.errorTarget = quality === 'high' ? 4 : quality === 'medium' ? 6 : 10;
-    tiles.maxDepth = quality === 'high' ? 22 : 18;
+    // Unlock full L18-L20 finest Open3Dhk leaf tiles right in front of the player!
+    // Larger LRU cache & parallel download/parse queues prevent coarse L16 spikes while driving fast.
+    tiles.errorTarget = quality === 'high' ? 1.5 : quality === 'medium' ? 2.5 : 5.0;
+    tiles.maxDepth = 28;
     tiles.loadSiblings = false;
-    tiles.lruCache.minSize = quality === 'low' ? 40 : 80;
-    tiles.lruCache.maxSize = quality === 'high' ? 240 : quality === 'medium' ? 170 : 100;
-    tiles.lruCache.maxBytesSize = (quality === 'high' ? 190 : quality === 'medium' ? 140 : 95) * 1024 * 1024;
+    tiles.downloadQueue.maxJobsPerOrigin = quality === 'low' ? 10 : 20;
+    tiles.parseQueue.maxJobs = quality === 'low' ? 3 : 6;
+    tiles.lruCache.minSize = quality === 'low' ? 120 : 280;
+    tiles.lruCache.maxSize = quality === 'high' ? 720 : quality === 'medium' ? 460 : 240;
+    tiles.lruCache.maxBytesSize = (quality === 'high' ? 260 : quality === 'medium' ? 180 : 110) * 1024 * 1024;
   }
 
   private mountTileset(mode: 'buildings' | 'photomesh'): void {
@@ -263,7 +266,8 @@ export class HK3DTilesStreamer {
     tiles.group.matrix.copy(buildEcefToGameMatrix(groundOffsetY));
     tiles.group.updateMatrixWorld(true);
 
-    // 4. Material & atmospheric fog tuning so aerial photogrammetry blends seamlessly into sunlit sky
+    // 4. Material sharpness (16x anisotropic filtering + crisp mipmaps) & atmospheric fog tuning
+    const maxAniso = Math.min(16, this.renderer.capabilities.getMaxAnisotropy());
     tiles.addEventListener('load-model', (evt: { scene: THREE.Object3D }) => {
       if (this.disposed) return;
       evt.scene.traverse((obj) => {
@@ -275,6 +279,12 @@ export class HK3DTilesStreamer {
           for (const mat of mats) {
             if (!mat) continue;
             if ('fog' in mat) (mat as THREE.MeshStandardMaterial).fog = true;
+            if ('map' in mat && (mat as THREE.MeshBasicMaterial).map) {
+              const map = (mat as THREE.MeshBasicMaterial).map!;
+              map.anisotropy = maxAniso;
+              map.magFilter = THREE.LinearFilter;
+              map.needsUpdate = true;
+            }
             if ('color' in mat && mode === 'photomesh') {
               (mat as THREE.MeshBasicMaterial).color.copy(this.tintColor);
             }

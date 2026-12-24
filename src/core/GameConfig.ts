@@ -130,7 +130,7 @@ export const QUALITY_SETTINGS: Record<
 > = {
   high: {
     shadowSize: 2048,
-    pixelRatioCap: 2.0,
+    pixelRatioCap: 2.5,
     chunkRadius: 4,
     maxTraffic: 36,
     maxPeds: 34,
@@ -139,7 +139,7 @@ export const QUALITY_SETTINGS: Record<
   },
   medium: {
     shadowSize: 1024,
-    pixelRatioCap: 1.5,
+    pixelRatioCap: 2.0,
     chunkRadius: 3,
     maxTraffic: 24,
     maxPeds: 22,

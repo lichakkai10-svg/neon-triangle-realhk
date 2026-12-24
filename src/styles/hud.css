@@ -506,7 +506,7 @@ button:active {
 
 .phone-call-card {
   position: fixed;
-  top: calc(var(--safe-t) + 84px);
+  top: calc(var(--safe-t) + 118px);
   left: calc(var(--safe-l) + 10px);
   z-index: 35;
   pointer-events: auto;
