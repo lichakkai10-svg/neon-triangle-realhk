@@ -26,6 +26,7 @@ export class SaveSystem {
       fengShuiBroken: false,
       fightClubWins: 0,
       touchEnabledOverride: null,
+      hk3dTilesMode: 'photomesh',
     };
   }
 

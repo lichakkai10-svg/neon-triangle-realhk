@@ -55,14 +55,21 @@ export class AssetRegistry {
             const root = gltf.scene;
             const s = entry.scale ?? 1;
             root.scale.setScalar(s);
+            root.updateMatrixWorld(true);
+            // Ground every GLB template cleanly so wheels/feet sit flush at Y = 0.000m (zero sinking!)
+            const box = new THREE.Box3().setFromObject(root);
+            if (Number.isFinite(box.min.y) && Math.abs(box.min.y) > 0.004) {
+              root.position.y -= box.min.y;
+            }
             root.traverse((child) => {
               if (child instanceof THREE.Mesh) {
                 child.castShadow = true;
                 child.receiveShadow = true;
+                child.userData.sharedAsset = true;
                 const mats = Array.isArray(child.material) ? child.material : [child.material];
                 for (const m of mats) {
                   if (m instanceof THREE.MeshStandardMaterial) {
-                    m.envMapIntensity = 1.9;
+                    m.envMapIntensity = 1.65;
                   }
                 }
               }
@@ -113,13 +120,17 @@ export class AssetRegistry {
   static disposeObject3D(root: THREE.Object3D): void {
     root.traverse((obj) => {
       if (obj instanceof THREE.Mesh || obj instanceof THREE.LineSegments || obj instanceof THREE.Points) {
-        if (obj.geometry) {
+        const ud = obj.userData;
+        if (ud?.sharedAsset) return;
+        if (obj.geometry && !ud?.sharedGeo) {
           obj.geometry.dispose();
         }
-        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
-        for (const m of mats) {
-          if (m && typeof m.dispose === 'function') {
-            m.dispose();
+        if (!ud?.sharedMat) {
+          const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+          for (const m of mats) {
+            if (m && typeof m.dispose === 'function') {
+              m.dispose();
+            }
           }
         }
       }

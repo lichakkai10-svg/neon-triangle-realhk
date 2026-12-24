@@ -39,7 +39,7 @@ export interface HUDCallbacks {
   onSetWeather: (w: WeatherMode) => void;
   onSetTimeOfDay: (h: number) => void;
   onToggleTouchHUD: (val: boolean) => void;
-  onToggleMute: () => void;
+  onToggleMute: () => boolean;
   onResetSave: () => void;
   onAcceptCall: () => void;
   onRejectCall: () => void;
@@ -58,6 +58,9 @@ export class HUDManager {
   private qteRafId: number | null = null;
   private qtePhase = 0;
   private modalOpen = false;
+  private lastAlertTagsHtml = '';
+  private lastActiveProtagId: ProtagonistId | '' = '';
+  private protagTabButtons: HTMLButtonElement[] = [];
 
   // Cached DOM references
   private elMenu = document.getElementById('main-menu')!;
@@ -116,6 +119,7 @@ export class HUDManager {
   constructor(input: InputManager, cb: HUDCallbacks, hasSave: boolean) {
     this.input = input;
     this.cb = cb;
+    this.protagTabButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.protag-tab'));
     this.minimap = new MinimapRenderer(
       document.getElementById('minimap-canvas') as HTMLCanvasElement
     );
@@ -403,16 +407,20 @@ export class HUDManager {
     quality: QualityPreset;
     hk3dTilesMode: HK3DTilesMode;
     hk3dTilesLoadedCount: number;
+    hk3dTilesFailedReason: string | null;
     weather: WeatherMode;
     timeOfDay: number;
     touchEnabled: boolean;
+    isMuted: boolean;
   }): void {
     const tilesStatus =
       state.hk3dTilesMode === 'off'
         ? '目前：離線本地模式（實景貼圖＋211 幢政府 3D 地標）'
-        : state.hk3dTilesLoadedCount > 0
-          ? `✅ 已即時連線全港 Open3Dhk 航拍實景 3D（已串流 ${state.hk3dTilesLoadedCount} 塊實景瓦片）`
-          : '⏳ 正在連線香港地政總署 Open3Dhk 串流全港航拍實景 3D 瓦片…';
+        : state.hk3dTilesFailedReason
+          ? `⚠️ ${state.hk3dTilesFailedReason}`
+          : state.hk3dTilesLoadedCount > 0
+            ? `✅ 已即時連線全港 Open3Dhk 航拍實景 3D（已串流 ${state.hk3dTilesLoadedCount} 塊實景瓦片）`
+            : '⏳ 正在連線香港地政總署 Open3Dhk 串流全港航拍實景 3D 瓦片…';
     this.openModalShell(
       '系統設定與天氣控制（無作弊傳送・純沉浸探索）',
       `${tilesStatus}。隨時切換全港實景 3D 模式、畫質分級或打風天氣。`,
@@ -443,9 +451,9 @@ export class HUDManager {
         qRow.innerHTML = '<span>畫質與陰影分級</span>';
         const qSel = document.createElement('select');
         for (const [val, label] of [
-          ['high', '高畫質（2048 陰影）'],
-          ['medium', '中畫質（1024 陰影）'],
-          ['low', '低畫質（省電流暢）'],
+          ['high', '高畫質（HDR＋1024 陰影）'],
+          ['medium', '中畫質（流暢平衡）'],
+          ['low', '低畫質（省電高幀率）'],
         ] as const) {
           const opt = document.createElement('option');
           opt.value = val;
@@ -519,8 +527,11 @@ export class HUDManager {
         botRow.style.marginTop = '14px';
         const muteBtn = document.createElement('button');
         muteBtn.className = 'btn-secondary';
-        muteBtn.textContent = '靜音／恢復音效';
-        muteBtn.onclick = () => this.cb.onToggleMute();
+        muteBtn.textContent = state.isMuted ? '🔇 已靜音（點擊恢復）' : '🔊 音效開啟（點擊靜音）';
+        muteBtn.onclick = () => {
+          const mutedNow = this.cb.onToggleMute();
+          muteBtn.textContent = mutedNow ? '🔇 已靜音（點擊恢復）' : '🔊 音效開啟（點擊靜音）';
+        };
         const resetBtn = document.createElement('button');
         resetBtn.className = 'btn-accent';
         resetBtn.textContent = '重置本地存檔';
@@ -617,7 +628,7 @@ export class HUDManager {
     }
     this.elCrosshair.classList.toggle('hidden', !opts.aiming || opts.inVehicle);
 
-    // Wanted badge & tags
+    // Wanted badge & tags (diffed to avoid per-frame DOM thrashing)
     if (opts.wanted.stars > 0) {
       this.elWantedBadge.classList.remove('hidden');
       this.elWantedStars.textContent = '★'.repeat(opts.wanted.stars) + '☆'.repeat(5 - opts.wanted.stars);
@@ -633,7 +644,11 @@ export class HUDManager {
     if (opts.wanted.bankFrozen) tags.push('<span class="alert-tag danger">ICAC 凍結戶口</span>');
     if (opts.wanted.faceKnownByPolice) tags.push('<span class="alert-tag danger">天眼已知樣貌</span>');
     if (opts.wanted.socialViralExposed) tags.push('<span class="alert-tag danger">車 CAM 全城起底</span>');
-    this.elAlertTags.innerHTML = tags.join('');
+    const nextTagsHtml = tags.join('');
+    if (nextTagsHtml !== this.lastAlertTagsHtml) {
+      this.lastAlertTagsHtml = nextTagsHtml;
+      this.elAlertTags.innerHTML = nextTagsHtml;
+    }
 
     // Wallet & District
     this.elCashHkd.textContent = `HK$${opts.wallet.HKD.toLocaleString()}`;
@@ -649,7 +664,7 @@ export class HUDManager {
     this.elClockLabel.textContent = `${hh}:${mm}`;
     this.elDcLabel.textContent = `DC ${opts.drawCalls}`;
 
-    // HP & Ability Bars + Active protagonist tab
+    // HP & Ability Bars + Active protagonist tab (cached buttons, updated only on switch)
     const hpPct = Math.max(0, Math.min(100, (opts.protag.hp / opts.protag.maxHp) * 100));
     this.elHpFill.style.width = `${hpPct}%`;
     this.elHpText.textContent = `HP ${Math.ceil(opts.protag.hp)}/${opts.protag.maxHp}`;
@@ -661,9 +676,12 @@ export class HUDManager {
         ? `${opts.protag.abilityNameZh} ${opts.protag.abilityActiveTime.toFixed(1)}s`
         : `${opts.protag.abilityNameZh} ${Math.floor(abPct)}`;
 
-    document.querySelectorAll<HTMLButtonElement>('.protag-tab').forEach((btn) => {
-      btn.classList.toggle('active', btn.dataset.protag === opts.protag.id);
-    });
+    if (this.lastActiveProtagId !== opts.protag.id) {
+      this.lastActiveProtagId = opts.protag.id;
+      for (const btn of this.protagTabButtons) {
+        btn.classList.toggle('active', btn.dataset.protag === opts.protag.id);
+      }
+    }
 
     // Interaction prompt
     if (opts.promptText) {

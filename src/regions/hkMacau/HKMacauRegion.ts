@@ -18,16 +18,6 @@ import {
   MACAU_OFFSET_Z,
 } from './HKMacauData';
 
-interface MacauBuildingSpec {
-  x: number;
-  z: number;
-  w: number;
-  h: number;
-  d: number;
-  style: 'macau_gold' | 'macau_colonial';
-  collider?: boolean;
-}
-
 /**
  * Full 1:1 Real Hong Kong (dynamic 500m binary spatial grid streaming ALL 36,171 real
  * Transport Dept roads & 143,673 real LandsD CSDI 3D building colliders + live HKSAR
@@ -108,10 +98,15 @@ export class HKMacauRegion implements IRegionDefinition {
 
     // 2. 1:1 Real Macau OpenStreetMap Spatial Grid Streamer (Peninsula, Guia, Taipa, Cotai, Coloane)
     this.macauStreamer = new RealHKGridStreamer(sceneRoot, collisions, this.textures, './macau-grid', 'macau');
+    this.macauStreamer.setExclusionRects([
+      { minX: MACAU_OFFSET_X - 1630, maxX: MACAU_OFFSET_X - 1570, minZ: MACAU_OFFSET_Z + 15, maxZ: MACAU_OFFSET_Z + 75 }, // Lotus Casino
+      { minX: MACAU_OFFSET_X - 1635, maxX: MACAU_OFFSET_X - 1595, minZ: MACAU_OFFSET_Z - 252, maxZ: MACAU_OFFSET_Z - 218 }, // Ruins of St. Paul's
+      { minX: MACAU_OFFSET_X - 1600, maxX: MACAU_OFFSET_X - 1560, minZ: MACAU_OFFSET_Z + 100, maxZ: MACAU_OFFSET_Z + 140 }, // Macau Tower
+    ]);
     void this.macauStreamer.init();
 
     // 3. Macau Hero Landmarks (Ruins of St. Paul's, Macau Tower, Lotus Casino, HZMB & Sai Van Dual-Deck)
-    this.buildMacauTerritory(sceneRoot, collisions);
+    this.buildMacauTerritory(sceneRoot);
 
     // 4. Physical 3D Hong Kong MTR Station Entrance Kiosks + Iconic Central BOC X-Bracing Spire
     this.proceduralPropsGroup = new THREE.Group();
@@ -156,6 +151,15 @@ export class HKMacauRegion implements IRegionDefinition {
     return this.hk3dTiles?.getLoadedTileCount() ?? 0;
   }
 
+  get3DTilesFailedReason(): string | null {
+    return this.hk3dTiles?.getFailedReason() ?? null;
+  }
+
+  applyEnvironmentTuning(roadRoughness: number, wetReflect: number, nightFactor: number): void {
+    this.hkStreamer?.applyEnvironmentTuning(roadRoughness, wetReflect, nightFactor);
+    this.macauStreamer?.applyEnvironmentTuning(roadRoughness, wetReflect, nightFactor);
+  }
+
   streamAround(playerX: number, playerZ: number): void {
     if (this.waterMesh) {
       const snapX = Math.round(playerX / 400) * 400;
@@ -182,7 +186,7 @@ export class HKMacauRegion implements IRegionDefinition {
   setStreamQualityRadius(radius: number, quality?: QualityPreset): void {
     this.hkStreamer?.setStreamRadius(radius);
     this.macauStreamer?.setStreamRadius(radius);
-    this.landsdLandmarks?.setQualityCap(radius <= 1 ? 14 : 28);
+    this.landsdLandmarks?.setQualityCap(radius <= 1 ? 12 : quality === 'medium' ? 22 : 30);
     if (quality) {
       this.hk3dTiles?.setQuality(quality);
     }
@@ -266,10 +270,11 @@ export class HKMacauRegion implements IRegionDefinition {
   }
 
   /**
-   * Builds ALL of Macau (Peninsula, Guia Circuit, Sai Van Dual-Deck Bridge, Taipa/Cotai Strip,
-   * Coloane Shipyard & HZMB west bridge deck) cleanly offset west of Chek Lap Kok Airport.
+   * Builds Macau Hero Landmarks (Ruins of St. Paul's, Macau Tower, Lotus Casino, 3 Feng Shui Lions)
+   * plus HZMB West Bridge & Sai Van Dual-Deck Bridge. All Macau roads & city blocks are streamed
+   * cleanly by macauStreamer (real 1:1 OSM Macau grid) with zero duplicate building overlap!
    */
-  private buildMacauTerritory(root: THREE.Group, collisions: CollisionWorld): void {
+  private buildMacauTerritory(root: THREE.Group): void {
     const mGroup = new THREE.Group();
     mGroup.name = 'MacauTerritoryGroup';
     root.add(mGroup);
@@ -278,47 +283,8 @@ export class HKMacauRegion implements IRegionDefinition {
     const ox = MACAU_OFFSET_X;
     const oz = MACAU_OFFSET_Z;
 
-    const concreteMat = new THREE.MeshStandardMaterial({ color: '#2d3138', roughness: 0.85, metalness: 0.08 });
-    const greenHillMat = new THREE.MeshStandardMaterial({ color: '#25382a', roughness: 0.92, metalness: 0.02 });
-    const macauCobble = this.textures.getRoadMaterial('macau_cobble');
     const hkRoad = this.textures.getRoadMaterial('hk_asphalt');
     const steelMat = new THREE.MeshStandardMaterial({ color: '#aeb8c6', metalness: 0.72, roughness: 0.32 });
-
-    const addSlab = (lx: number, lz: number, w: number, d: number, mat: THREE.Material, y = -1.6) => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(w, 3.2, d), mat);
-      m.position.set(ox + lx, y, oz + lz);
-      m.receiveShadow = true;
-      mGroup.add(m);
-    };
-
-    // Peninsula, Taipa/Cotai, Coloane landmasses
-    addSlab(-1655, -135, 650, 620, concreteMat);
-    addSlab(-1655, 520, 650, 430, concreteMat);
-    addSlab(-1655, 930, 640, 390, greenHillMat, -1.7);
-    addSlab(-1655, 910, 460, 260, concreteMat);
-
-    const addRoad = (x1: number, z1: number, x2: number, z2: number, width: number, mat: THREE.Material) => {
-      const dx = x2 - x1;
-      const dz = z2 - z1;
-      const len = Math.hypot(dx, dz);
-      const geo = new THREE.PlaneGeometry(width, len);
-      geo.rotateX(-Math.PI / 2);
-      const m = new THREE.Mesh(geo, mat);
-      m.position.set(ox + (x1 + x2) / 2, 0.06, oz + (z1 + z2) / 2);
-      m.rotation.y = Math.atan2(dx, dz);
-      m.receiveShadow = true;
-      mGroup.add(m);
-    };
-
-    // Macau Peninsula cobblestone arterials, Guia Circuit, Cotai Strip & Coloane
-    addRoad(-1920, -120, -1360, -120, 18, macauCobble);
-    addRoad(-1640, -380, -1640, 140, 20, macauCobble);
-    addRoad(-1360, 100, -1640, 130, 18, hkRoad);
-    addRoad(-1640, -260, -1450, -260, 14, macauCobble);
-    addRoad(-1450, -260, -1450, -70, 14, macauCobble);
-    addRoad(-1450, -70, -1640, -70, 14, macauCobble);
-    addRoad(-1900, 540, -1380, 540, 24, hkRoad);
-    addRoad(-1640, 340, -1640, 960, 22, hkRoad);
 
     // HZMB West Bridge & Sai Van Dual-Deck Bridge (Instanced)
     const unitBox = new THREE.BoxGeometry(1, 1, 1);
@@ -378,57 +344,6 @@ export class HKMacauRegion implements IRegionDefinition {
     this.saiVanUpperBarrier.position.set(ox - 1640, 12, oz + 165);
     this.saiVanUpperBarrier.visible = false;
     mGroup.add(this.saiVanUpperBarrier);
-
-    // Macau Peninsula & Cotai Instanced Urban Buildings
-    const specs: MacauBuildingSpec[] = [];
-    for (let x = -1940; x <= -1380; x += 62) {
-      for (let z = -390; z <= 130; z += 56) {
-        if (Math.abs(x - -1640) < 28 || Math.abs(z - -120) < 24) continue;
-        if (Math.abs(x - -1600) < 55 && Math.abs(z - 45) < 55) continue;
-        specs.push({ x: ox + x, z: oz + z, w: 32, h: 16 + Math.abs((x * 11 + z * 5) % 24), d: 28, style: 'macau_colonial', collider: true });
-      }
-    }
-    for (let x = -1920; x <= -1380; x += 82) {
-      for (let z = 370; z <= 690; z += 74) {
-        if (Math.abs(x - -1640) < 34 || Math.abs(z - 540) < 30) continue;
-        specs.push({ x: ox + x, z: oz + z, w: 54, h: 52 + Math.abs((x * 13) % 58), d: 44, style: 'macau_gold', collider: true });
-      }
-    }
-
-    const byStyle: Record<'macau_gold' | 'macau_colonial', MacauBuildingSpec[]> = {
-      macau_gold: [],
-      macau_colonial: [],
-    };
-    specs.forEach((s, idx) => {
-      byStyle[s.style].push(s);
-      if (s.collider) {
-        collisions.addBox({
-          id: `mo_bldg_${idx}`,
-          minX: s.x - s.w / 2,
-          maxX: s.x + s.w / 2,
-          minY: 0,
-          maxY: s.h,
-          minZ: s.z - s.d / 2,
-          maxZ: s.z + s.d / 2,
-          tag: 'building',
-        });
-      }
-    });
-
-    (['macau_gold', 'macau_colonial'] as const).forEach((st) => {
-      const list = byStyle[st];
-      if (!list.length) return;
-      const inst = new THREE.InstancedMesh(unitBox, this.textures.getFacadeMaterial(st), list.length);
-      list.forEach((b, i) => {
-        dummy.position.set(b.x, b.h / 2, b.z);
-        dummy.rotation.set(0, 0, 0);
-        dummy.scale.set(b.w, b.h, b.d);
-        dummy.updateMatrix();
-        inst.setMatrixAt(i, dummy.matrix);
-      });
-      inst.instanceMatrix.needsUpdate = true;
-      mGroup.add(inst);
-    });
 
     // Hero Macau Landmarks: New Lisboa Lotus Casino, Ruins of St. Paul's, Macau Tower & 3 Feng Shui Lions
     const goldMat = new THREE.MeshStandardMaterial({ color: '#d8aa46', metalness: 0.85, roughness: 0.22, emissive: '#593b08', emissiveIntensity: 0.45 });

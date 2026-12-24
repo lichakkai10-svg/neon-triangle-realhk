@@ -86,11 +86,18 @@ export class HK3DTilesStreamer {
   private loadedModelCount = 0;
   private liveReported = false;
   private disposed = false;
+  private failedReason: string | null = null;
+  private connectTimeoutId: ReturnType<typeof setTimeout> | null = null;
+  private loadErrorCount = 0;
   private daylightFactor = 1.0;
   private tintColor = new THREE.Color('#ffffff');
   private raycaster = new THREE.Raycaster();
   private rayOrigin = new THREE.Vector3();
   private rayDown = new THREE.Vector3(0, -1, 0);
+  private lastGroundSampleX = Number.NaN;
+  private lastGroundSampleZ = Number.NaN;
+  private lastGroundSampleTime = 0;
+  private lastGroundSampleY: number | null = null;
   private onLiveStateChange?: (live: boolean, mode: HK3DTilesMode) => void;
 
   constructor(onLiveStateChange?: (live: boolean, mode: HK3DTilesMode) => void) {
@@ -109,7 +116,7 @@ export class HK3DTilesStreamer {
       this.ktx2Loader.detectSupport(renderer);
     }
 
-    if (this.mode !== 'off' && !this.tiles) {
+    if (this.mode !== 'off' && !this.tiles && !this.failedReason) {
       this.mountTileset(this.mode);
     }
   }
@@ -124,6 +131,10 @@ export class HK3DTilesStreamer {
 
   getLoadedTileCount(): number {
     return this.loadedModelCount;
+  }
+
+  getFailedReason(): string | null {
+    return this.failedReason;
   }
 
   setQuality(quality: QualityPreset): void {
@@ -159,31 +170,43 @@ export class HK3DTilesStreamer {
   }
 
   /**
-   * Raycasts downward onto the streamed F2 oblique aerial 3D mesh near (x, z)
-   * so Kit and vehicles ride smoothly on real scanned Hong Kong roads, slopes & hills
-   * without jumping up vertical building walls.
+   * Throttled downward raycast onto streamed F2 oblique aerial 3D mesh near (x, z).
+   * Cached spatially (1.2m) & temporally (90ms) to avoid per-frame full-tileset CPU raycast spikes.
    */
   sampleGroundHeight(x: number, z: number, refY: number): number | null {
     if (!this.tiles || !this.liveReported || this.mode !== 'photomesh' || !this.root.visible) {
       return null;
     }
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    const dx = x - this.lastGroundSampleX;
+    const dz = z - this.lastGroundSampleZ;
+    if (dx * dx + dz * dz < 1.44 && now - this.lastGroundSampleTime < 90) {
+      return this.lastGroundSampleY;
+    }
+    this.lastGroundSampleX = x;
+    this.lastGroundSampleZ = z;
+    this.lastGroundSampleTime = now;
+
     this.rayOrigin.set(x, refY + 2.4, z);
     this.raycaster.set(this.rayOrigin, this.rayDown);
     this.raycaster.far = 6.5;
     const hits = this.raycaster.intersectObject(this.tiles.group, true);
     for (let i = 0; i < hits.length; i++) {
       const hy = hits[i].point.y;
-      // Accept walkable/drivable ground within [-3.2m, +1.6m] of current elevation
       if (hy >= refY - 3.2 && hy <= refY + 1.6) {
+        this.lastGroundSampleY = hy;
         return hy;
       }
     }
+    this.lastGroundSampleY = null;
     return null;
   }
 
   setMode(mode: HK3DTilesMode): void {
-    if (this.mode === mode && (mode === 'off' || this.tiles !== null)) return;
+    // Allow explicit retry if previous attempt timed out / failed
+    if (this.mode === mode && !this.failedReason && (mode === 'off' || this.tiles !== null)) return;
     this.mode = mode;
+    this.failedReason = null;
     this.unmountTileset();
     if (mode !== 'off' && this.renderer && this.camera) {
       this.mountTileset(mode);
@@ -193,21 +216,37 @@ export class HK3DTilesStreamer {
   }
 
   private applyQualityBudgets(tiles: TilesRenderer, quality: QualityPreset): void {
-    // Unlock full L18-L20 finest Open3Dhk leaf tiles right in front of the player!
-    // Larger LRU cache & parallel download/parse queues prevent coarse L16 spikes while driving fast.
-    tiles.errorTarget = quality === 'high' ? 1.5 : quality === 'medium' ? 2.5 : 5.0;
-    tiles.maxDepth = 28;
+    // Balanced mobile/desktop 3D Tiles budgets so Safari & mid-range GPUs stay fluid without OOM
+    tiles.errorTarget = quality === 'high' ? 3.0 : quality === 'medium' ? 5.0 : 8.0;
+    tiles.maxDepth = 24;
     tiles.loadSiblings = false;
-    tiles.downloadQueue.maxJobsPerOrigin = quality === 'low' ? 10 : 20;
-    tiles.parseQueue.maxJobs = quality === 'low' ? 3 : 6;
-    tiles.lruCache.minSize = quality === 'low' ? 120 : 280;
-    tiles.lruCache.maxSize = quality === 'high' ? 720 : quality === 'medium' ? 460 : 240;
-    tiles.lruCache.maxBytesSize = (quality === 'high' ? 260 : quality === 'medium' ? 180 : 110) * 1024 * 1024;
+    tiles.downloadQueue.maxJobsPerOrigin = quality === 'low' ? 6 : quality === 'medium' ? 10 : 12;
+    tiles.parseQueue.maxJobs = quality === 'low' ? 2 : 4;
+    tiles.lruCache.minSize = quality === 'low' ? 80 : 160;
+    tiles.lruCache.maxSize = quality === 'high' ? 340 : quality === 'medium' ? 220 : 140;
+    tiles.lruCache.maxBytesSize = (quality === 'high' ? 160 : quality === 'medium' ? 110 : 75) * 1024 * 1024;
+  }
+
+  private clearConnectTimeout(): void {
+    if (this.connectTimeoutId !== null) {
+      clearTimeout(this.connectTimeoutId);
+      this.connectTimeoutId = null;
+    }
+  }
+
+  private triggerFallback(reason: string): void {
+    if (this.disposed) return;
+    this.clearConnectTimeout();
+    this.failedReason = reason;
+    this.unmountTileset();
+    this.reportLive(false);
   }
 
   private mountTileset(mode: 'buildings' | 'photomesh'): void {
     if (this.disposed || !this.renderer || !this.camera || !this.ktx2Loader) return;
 
+    this.failedReason = null;
+    this.loadErrorCount = 0;
     const rootUrl = mode === 'photomesh' ? LANDSD_F2_PHOTOMESH_URL : LANDSD_3DSD_BUILDING_URL;
     const tiles = new TilesRenderer(rootUrl);
 
@@ -266,10 +305,29 @@ export class HK3DTilesStreamer {
     tiles.group.matrix.copy(buildEcefToGameMatrix(groundOffsetY));
     tiles.group.updateMatrixWorld(true);
 
-    // 4. Material sharpness (16x anisotropic filtering + crisp mipmaps) & atmospheric fog tuning
-    const maxAniso = Math.min(16, this.renderer.capabilities.getMaxAnisotropy());
+    // 4. Listen for network / API key / CORS failures so UI never hangs indefinitely
+    tiles.addEventListener('load-error', (evt: { url?: string; error?: unknown }) => {
+      if (this.disposed || this.tiles !== tiles) return;
+      this.loadErrorCount++;
+      const urlStr = typeof evt?.url === 'string' ? evt.url : '';
+      const isRootError = urlStr.includes('tileset.json') && this.loadedModelCount === 0;
+      if (isRootError || (this.loadedModelCount === 0 && this.loadErrorCount >= 4)) {
+        this.triggerFallback('Open3Dhk 伺服器連線失敗或被限流，已自動切換回本地實景建築');
+      }
+    });
+
+    // 10-second handshake timeout: if no tile loads, automatically fall back to local buildings cleanly
+    this.clearConnectTimeout();
+    this.connectTimeoutId = setTimeout(() => {
+      if (!this.disposed && this.tiles === tiles && this.loadedModelCount === 0) {
+        this.triggerFallback('Open3Dhk 串流逾時（10秒無回應），已自動切換回本地實景建築');
+      }
+    }, 10000);
+
+    // 5. Material sharpness (anisotropic filtering + crisp mipmaps) & atmospheric fog tuning
+    const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
     tiles.addEventListener('load-model', (evt: { scene: THREE.Object3D }) => {
-      if (this.disposed) return;
+      if (this.disposed || this.tiles !== tiles) return;
       evt.scene.traverse((obj) => {
         if ((obj as THREE.Mesh).isMesh) {
           const mesh = obj as THREE.Mesh;
@@ -299,6 +357,7 @@ export class HK3DTilesStreamer {
       });
 
       this.loadedModelCount++;
+      this.clearConnectTimeout();
       if (!this.liveReported) {
         this.reportLive(true);
       }
@@ -313,12 +372,14 @@ export class HK3DTilesStreamer {
   }
 
   private unmountTileset(): void {
+    this.clearConnectTimeout();
     if (this.tiles) {
       this.root.remove(this.tiles.group);
       this.tiles.dispose();
       this.tiles = null;
     }
     this.loadedModelCount = 0;
+    this.lastGroundSampleY = null;
   }
 
   private reportLive(live: boolean): void {
@@ -341,7 +402,6 @@ export class HK3DTilesStreamer {
 
     this.tiles.setCamera(camera);
     this.tiles.setResolutionFromRenderer(camera, renderer);
-    this.tiles.group.updateMatrixWorld(true);
     this.tiles.update();
   }
 

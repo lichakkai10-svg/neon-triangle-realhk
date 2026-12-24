@@ -172,6 +172,10 @@ export class TaiwanRegion implements IRegionDefinition {
     this.twStreamer?.setStreamRadius(radius);
   }
 
+  applyEnvironmentTuning(roadRoughness: number, wetReflect: number, nightFactor: number): void {
+    this.twStreamer?.applyEnvironmentTuning(roadRoughness, wetReflect, nightFactor);
+  }
+
   getNearestStreet(x: number, z: number): { nameZh: string; nameEn: string } | null {
     return this.twStreamer?.getNearestStreet(x, z) ?? null;
   }

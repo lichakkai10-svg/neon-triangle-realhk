@@ -43,6 +43,8 @@ export class VehicleManager {
   private assets: AssetRegistry | null;
   private contactShadowMat: THREE.MeshBasicMaterial | null;
   private contactShadowGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
+  private cachedRoadNodesRef: RoadNode[] | null = null;
+  private cachedRoadNodeMap = new Map<string, RoadNode>();
 
   constructor(
     scene: THREE.Scene,
@@ -85,8 +87,10 @@ export class VehicleManager {
     if (this.contactShadowMat && spec.category === 'land') {
       const shadow = new THREE.Mesh(this.contactShadowGeo, this.contactShadowMat);
       shadow.scale.set(spec.width * 1.48, 1, spec.length * 1.32);
-      shadow.position.set(0, 0.05, 0);
+      shadow.position.set(0, 0.045, 0);
       shadow.userData.keepWithGLB = true;
+      shadow.userData.sharedGeo = true;
+      shadow.userData.sharedMat = true;
       visual.root.add(shadow);
     }
 
@@ -339,7 +343,14 @@ export class VehicleManager {
     const flash = Math.sin(this.sirenClock) > 0;
     let policeProximityHit = false;
 
-    const nodeMap = new Map(roadNodes.map((n) => [n.id, n]));
+    if (this.cachedRoadNodesRef !== roadNodes) {
+      this.cachedRoadNodesRef = roadNodes;
+      this.cachedRoadNodeMap.clear();
+      for (let i = 0; i < roadNodes.length; i++) {
+        this.cachedRoadNodeMap.set(roadNodes[i].id, roadNodes[i]);
+      }
+    }
+    const nodeMap = this.cachedRoadNodeMap;
     const laneSign = driveSide === 'left' ? -1 : 1;
 
     for (const v of this.vehicles) {

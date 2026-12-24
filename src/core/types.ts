@@ -191,6 +191,7 @@ export interface SaveData {
   fengShuiBroken: boolean;
   fightClubWins: number;
   touchEnabledOverride: boolean | null;
+  hk3dTilesMode?: 'photomesh' | 'buildings' | 'off';
 }
 
 export type StatusBannerKind = 'wasted' | 'busted' | 'passed' | 'failed';

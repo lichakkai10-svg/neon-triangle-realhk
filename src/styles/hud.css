@@ -690,24 +690,118 @@ button:active {
 
 @media (max-width: 720px) {
   .radar-shell {
-    width: 112px;
-    height: 112px;
+    width: 102px;
+    height: 102px;
   }
   .bars-stack {
-    width: 144px;
+    width: 132px;
   }
   .interact-prompt {
-    bottom: calc(var(--safe-b) + 305px);
-    font-size: 12.5px;
+    bottom: calc(var(--safe-b) + 150px);
+    font-size: 12px;
     padding: 6px 12px;
+    max-width: 58vw;
+    text-align: center;
   }
   .touch-joystick {
-    bottom: calc(var(--safe-b) + 132px);
-    width: 118px;
-    height: 118px;
+    bottom: calc(var(--safe-b) + 124px);
+    width: 106px;
+    height: 106px;
+  }
+  .touch-knob {
+    width: 42px;
+    height: 42px;
   }
   .touch-actions-right {
-    bottom: calc(var(--safe-b) + 124px);
+    bottom: calc(var(--safe-b) + 114px);
+    grid-template-columns: repeat(2, 60px);
+    gap: 6px;
+  }
+  .tbtn-sm {
+    height: 40px;
+    font-size: 11px;
+  }
+  .tbtn-lg {
+    height: 46px;
+    font-size: 13px;
+  }
+}
+
+/* Compact landscape mobile / small window (e.g. 640x360, 800x450, iPhone landscape) */
+@media (max-height: 520px) {
+  .hud-top-right {
+    gap: 4px;
+    max-width: 44vw;
+  }
+  .wallet-row {
+    gap: 4px;
+    font-size: 10.5px;
+    padding: 3px 6px;
+  }
+  .district-plate {
+    padding: 4px 8px;
+  }
+  .district-zh {
+    font-size: 12px;
+  }
+  .district-en {
+    font-size: 9px;
+  }
+  .meta-row {
+    font-size: 10px;
+    padding: 2px 6px;
+  }
+  .radar-shell {
+    width: 84px;
+    height: 84px;
+  }
+  .bars-stack {
+    width: 122px;
+  }
+  .toast-bar {
+    top: calc(var(--safe-t) + 8px);
+    bottom: auto;
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: 48vw;
+    font-size: 11px;
+    padding: 5px 10px;
+  }
+  .interact-prompt {
+    bottom: calc(var(--safe-b) + 18px);
+    font-size: 11.5px;
+    padding: 5px 11px;
+    max-width: 44vw;
+  }
+  .touch-joystick {
+    bottom: calc(var(--safe-b) + 96px);
+    left: calc(var(--safe-l) + 10px);
+    width: 92px;
+    height: 92px;
+  }
+  .touch-knob {
+    width: 36px;
+    height: 36px;
+  }
+  .touch-actions-right {
+    bottom: calc(var(--safe-b) + 66px);
+    right: calc(var(--safe-r) + 8px);
+    grid-template-columns: repeat(2, 54px);
+    gap: 5px;
+  }
+  .tbtn-sm {
+    height: 34px;
+    font-size: 10.5px;
+  }
+  .tbtn-lg {
+    height: 38px;
+    font-size: 12px;
+  }
+  .hud-bottom-right {
+    gap: 4px;
+  }
+  .radio-ticker {
+    display: none;
   }
 }
 

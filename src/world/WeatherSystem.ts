@@ -36,8 +36,9 @@ export class WeatherSystem {
   private fog: THREE.FogExp2;
 
   private rainGroup: THREE.LineSegments;
-  private rainPositions: Float32Array;
+  private rainMat: THREE.ShaderMaterial;
   private rainCount = 1200;
+  private rainClock = 0;
   private lightningTimer = 7;
   private lightningFlash = 0;
 
@@ -45,11 +46,16 @@ export class WeatherSystem {
   private hazards: FallingSignHazard[] = [];
   private hazardCooldown = 8;
 
+  private lastRoadRoughness = 0.46;
+  private lastWetReflect = 0.75;
+  private lastNightFactor = 0;
+  private envTuningListener?: (roadRoughness: number, wetReflect: number, nightFactor: number) => void;
+
   constructor(scene: THREE.Scene, textures: PBRTextureFactory, quality: QualityPreset) {
     this.scene = scene;
     this.textures = textures;
 
-    // 1. Overcast procedural sky dome (no stars, no white glowing panel)
+    // 1. Procedural sky dome using LOCAL sphere direction so sky gradient never collapses far from origin (Macau/NT!)
     const skyGeo = new THREE.SphereGeometry(2800, 24, 16);
     this.skyMat = new THREE.ShaderMaterial({
       side: THREE.BackSide,
@@ -59,19 +65,18 @@ export class WeatherSystem {
         uHorizonColor: { value: new THREE.Color('#252b36') },
       },
       vertexShader: `
-        varying vec3 vWorldPos;
+        varying vec3 vLocalDir;
         void main() {
-          vec4 wp = modelMatrix * vec4(position, 1.0);
-          vWorldPos = wp.xyz;
-          gl_Position = projectionMatrix * viewMatrix * wp;
+          vLocalDir = normalize(position);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
         }
       `,
       fragmentShader: `
         uniform vec3 uTopColor;
         uniform vec3 uHorizonColor;
-        varying vec3 vWorldPos;
+        varying vec3 vLocalDir;
         void main() {
-          float h = normalize(vWorldPos).y;
+          float h = vLocalDir.y;
           float t = clamp(pow(max(h, 0.0), 0.55), 0.0, 1.0);
           vec3 col = mix(uHorizonColor, uTopColor, t);
           gl_FragColor = vec4(col, 1.0);
@@ -114,48 +119,85 @@ export class WeatherSystem {
     this.lightningLight = new THREE.AmbientLight('#dbeeff', 0);
     this.scene.add(this.lightningLight);
 
-    // 4. Vertical rain streaks around camera
+    // 4. GPU-animated rain streaks around camera (zero per-frame JS vertex uploads + smooth radial distance fade!)
     this.rainCount = QUALITY_SETTINGS[quality].rainCount;
-    this.rainPositions = new Float32Array(this.rainCount * 6);
+    const positions = new Float32Array(this.rainCount * 6);
+    const isTail = new Float32Array(this.rainCount * 2);
+    for (let i = 0; i < this.rainCount; i++) {
+      const rx = (Math.random() - 0.5) * 84;
+      const ry = Math.random() * 44;
+      const rz = (Math.random() - 0.5) * 84;
+      const idx = i * 6;
+      positions[idx] = rx;
+      positions[idx + 1] = ry;
+      positions[idx + 2] = rz;
+      positions[idx + 3] = rx;
+      positions[idx + 4] = ry;
+      positions[idx + 5] = rz;
+      isTail[i * 2] = 0.0;
+      isTail[i * 2 + 1] = 1.0;
+    }
     const rainGeo = new THREE.BufferGeometry();
-    rainGeo.setAttribute('position', new THREE.BufferAttribute(this.rainPositions, 3));
-    const rainMat = new THREE.LineBasicMaterial({
-      color: '#a8c6e8',
+    rainGeo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+    rainGeo.setAttribute('aTail', new THREE.BufferAttribute(isTail, 1));
+    this.rainMat = new THREE.ShaderMaterial({
       transparent: true,
-      opacity: 0.42,
+      depthWrite: false,
+      uniforms: {
+        uTime: { value: 0 },
+        uFallSpeed: { value: 38.0 },
+        uWindX: { value: 0.0 },
+        uLenY: { value: -1.65 },
+        uColor: { value: new THREE.Color('#9ec4e8') },
+        uOpacity: { value: 0.34 },
+      },
+      vertexShader: `
+        attribute float aTail;
+        uniform float uTime;
+        uniform float uFallSpeed;
+        uniform float uWindX;
+        uniform float uLenY;
+        varying float vAlpha;
+        void main() {
+          vec3 p = position;
+          float spanY = 44.0;
+          float spanXZ = 84.0;
+          p.y = mod(p.y - uTime * uFallSpeed, spanY) - 4.0;
+          p.x = mod(p.x + uTime * uWindX * uFallSpeed * 0.25 + spanXZ * 0.5, spanXZ) - spanXZ * 0.5;
+          p.x += aTail * uWindX * 1.1;
+          p.y += aTail * uLenY;
+          p.z += aTail * uWindX * 0.35;
+          float dist = length(p.xz);
+          float distFade = 1.0 - smoothstep(14.0, 42.0, dist);
+          float heightFade = smoothstep(-4.0, 2.0, p.y) * (1.0 - smoothstep(32.0, 40.0, p.y));
+          vAlpha = distFade * heightFade * mix(0.35, 1.0, aTail);
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(p, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform vec3 uColor;
+        uniform float uOpacity;
+        varying float vAlpha;
+        void main() {
+          if (vAlpha <= 0.01) discard;
+          gl_FragColor = vec4(uColor, vAlpha * uOpacity);
+        }
+      `,
     });
-    this.rainGroup = new THREE.LineSegments(rainGeo, rainMat);
+    this.rainGroup = new THREE.LineSegments(rainGeo, this.rainMat);
     this.rainGroup.frustumCulled = false;
-    this.initRainDrops();
     this.scene.add(this.rainGroup);
 
     this.applyWeatherAndTime(quality);
   }
 
-  private initRainDrops(): void {
-    for (let i = 0; i < this.rainCount; i++) {
-      const rx = (Math.random() - 0.5) * 90;
-      const ry = Math.random() * 44;
-      const rz = (Math.random() - 0.5) * 90;
-      this.setRainSegment(i, rx, ry, rz, 0, -1.8);
-    }
-  }
-
-  private setRainSegment(
-    i: number,
-    x: number,
-    y: number,
-    z: number,
-    windX: number,
-    lenY: number
+  setEnvironmentTuningListener(
+    listener?: (roadRoughness: number, wetReflect: number, nightFactor: number) => void
   ): void {
-    const idx = i * 6;
-    this.rainPositions[idx] = x;
-    this.rainPositions[idx + 1] = y;
-    this.rainPositions[idx + 2] = z;
-    this.rainPositions[idx + 3] = x + windX;
-    this.rainPositions[idx + 4] = y + lenY;
-    this.rainPositions[idx + 5] = z + windX * 0.35;
+    this.envTuningListener = listener;
+    if (listener) {
+      listener(this.lastRoadRoughness, this.lastWetReflect, this.lastNightFactor);
+    }
   }
 
   setWeather(mode: WeatherMode, quality: QualityPreset = 'high'): void {
@@ -164,6 +206,8 @@ export class WeatherSystem {
     this.currentGrip = WEATHER_PROFILES[mode].grip;
     if (mode === 'rain_night' && this.timeOfDay > 6 && this.timeOfDay < 18) {
       this.timeOfDay = 21.5;
+    } else if (mode === 'clear' && (this.timeOfDay < 6.5 || this.timeOfDay > 18.5)) {
+      this.timeOfDay = 14.5;
     }
     this.applyWeatherAndTime(quality);
   }
@@ -222,7 +266,9 @@ export class WeatherSystem {
       this.skyMat.uniforms.uTopColor.value.set('#141820');
       this.skyMat.uniforms.uHorizonColor.value.set('#262c35');
       this.fog.color.set('#1f252e');
-      this.hemiLight.intensity = 0.52;
+      this.hemiLight.color.set('#5a6d86');
+      this.hemiLight.groundColor.set('#1d222b');
+      this.hemiLight.intensity = 0.56;
       this.mainShadowLight.intensity = 0.65;
       this.mainShadowLight.color.set('#9ab3cc');
     } else if (this.mode === 'rain_night' || nightFactor > 0.72) {
@@ -230,7 +276,9 @@ export class WeatherSystem {
       this.skyMat.uniforms.uTopColor.value.set('#12161e');
       this.skyMat.uniforms.uHorizonColor.value.set('#232934');
       this.fog.color.set('#1b212b');
-      this.hemiLight.intensity = 0.62;
+      this.hemiLight.color.set('#6d85ab');
+      this.hemiLight.groundColor.set('#1e232e');
+      this.hemiLight.intensity = 0.66;
       this.mainShadowLight.intensity = 0.95;
       this.mainShadowLight.color.set('#a8c4e8');
     } else if (nightFactor > 0.25) {
@@ -238,11 +286,13 @@ export class WeatherSystem {
       this.skyMat.uniforms.uTopColor.value.set('#2c3c5a');
       this.skyMat.uniforms.uHorizonColor.value.set('#cf7d52');
       this.fog.color.set('#5a4b52');
+      this.hemiLight.color.set('#e8a77e');
+      this.hemiLight.groundColor.set('#3d353c');
       this.hemiLight.intensity = 0.9;
       this.mainShadowLight.intensity = 1.85;
       this.mainShadowLight.color.set('#ffb980');
     } else {
-      // Crisp Google-Earth-style sunlit Hong Kong afternoon sky
+      // Crisp sunlit Hong Kong afternoon sky
       this.skyMat.uniforms.uTopColor.value.set('#2c72d4');
       this.skyMat.uniforms.uHorizonColor.value.set('#b8dcf8');
       this.fog.color.set('#c4dff5');
@@ -255,16 +305,23 @@ export class WeatherSystem {
 
     this.fog.density = profile.fogDensity;
     this.rainGroup.visible = profile.rainIntensity > 0;
+    this.rainMat.uniforms.uOpacity.value =
+      this.mode === 'typhoon_t8' ? 0.42 : this.mode === 'typhoon_t3' ? 0.34 : 0.28;
 
     const wetReflect =
       profile.rainIntensity > 0
         ? QUALITY_SETTINGS[quality].wetReflectionStrength
         : 0.75;
-    this.textures.applyEnvironmentTuning(profile.roadRoughness, wetReflect, Math.max(nightFactor, profile.rainIntensity * 0.75));
+    const effectiveNight = Math.max(nightFactor, profile.rainIntensity * 0.75);
+    this.lastRoadRoughness = profile.roadRoughness;
+    this.lastWetReflect = wetReflect;
+    this.lastNightFactor = effectiveNight;
+    this.textures.applyEnvironmentTuning(profile.roadRoughness, wetReflect, effectiveNight);
+    this.envTuningListener?.(profile.roadRoughness, wetReflect, effectiveNight);
   }
 
   /**
-   * Updates rain particles, lightning, directional shadow anchor, and T8 falling neon sign hazards.
+   * Updates rain shader uniforms, lightning, directional shadow anchor, and T8 falling neon sign hazards.
    * Returns damage dealt to player if hit by a typhoon falling sign.
    */
   update(
@@ -291,28 +348,18 @@ export class WeatherSystem {
 
     const profile = WEATHER_PROFILES[this.mode];
 
-    // Rain streak simulation (vertical in rain_night, strong lateral wind in typhoon_t8)
+    // GPU rain streak uniforms (zero CPU buffer uploads!)
     if (profile.rainIntensity > 0) {
+      this.rainClock += dt;
       const windX = this.mode === 'typhoon_t8' ? 0.85 : this.mode === 'typhoon_t3' ? 0.35 : 0.0;
-      const fallSpeed = this.mode === 'typhoon_t8' ? 54 : 38;
-      const lenY = this.mode === 'typhoon_t8' ? -2.4 : -1.8;
+      const fallSpeed = this.mode === 'typhoon_t8' ? 52 : 36;
+      const lenY = this.mode === 'typhoon_t8' ? -2.2 : -1.55;
 
       this.rainGroup.position.set(focusPos.x, focusPos.y, focusPos.z);
-      for (let i = 0; i < this.rainCount; i++) {
-        const idx = i * 6;
-        let x = this.rainPositions[idx] + windX * fallSpeed * 0.25 * dt;
-        let y = this.rainPositions[idx + 1] - fallSpeed * dt;
-        let z = this.rainPositions[idx + 2];
-
-        if (y < -4 || Math.abs(x) > 48) {
-          x = (Math.random() - 0.5) * 90;
-          y = 32 + Math.random() * 14;
-          z = (Math.random() - 0.5) * 90;
-        }
-        this.setRainSegment(i, x, y, z, windX, lenY);
-      }
-      const attr = this.rainGroup.geometry.getAttribute('position') as THREE.BufferAttribute;
-      attr.needsUpdate = true;
+      this.rainMat.uniforms.uTime.value = this.rainClock;
+      this.rainMat.uniforms.uWindX.value = windX;
+      this.rainMat.uniforms.uFallSpeed.value = fallSpeed;
+      this.rainMat.uniforms.uLenY.value = lenY;
 
       // Occasional storm lightning
       this.lightningTimer -= dt;

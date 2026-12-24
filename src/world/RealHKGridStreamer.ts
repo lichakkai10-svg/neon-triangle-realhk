@@ -1,7 +1,6 @@
 import * as THREE from 'three';
 import type { CollisionWorld } from '../physics/CollisionWorld';
 import type { PBRTextureFactory } from '../assets/PBRTextureFactory';
-import { AssetRegistry } from '../assets/AssetRegistry';
 
 export type GridTheme = 'hk' | 'macau' | 'taiwan';
 
@@ -186,7 +185,7 @@ export class RealHKGridStreamer {
   private viaductMat: THREE.MeshStandardMaterial;
   private poleMat: THREE.MeshStandardMaterial;
   private landMat: THREE.MeshStandardMaterial;
-  private neonSignMat: THREE.MeshStandardMaterial;
+  private neonSignMat: THREE.MeshBasicMaterial;
   private ownedTextures: THREE.Texture[] = [];
 
   constructor(
@@ -206,7 +205,7 @@ export class RealHKGridStreamer {
     this.root.name = `RealCityGridRoot_${theme}`;
     this.parentGroup.add(this.root);
 
-    // Clone theme-appropriate PBR facade materials with vertexColors + balanced metallic reflections (no neon glare!)
+    // Clone theme-appropriate PBR facade materials with vertexColors + balanced metallic reflections
     const styleNames =
       theme === 'macau'
         ? (['macau_gold', 'macau_colonial', 'hk_hblock', 'hk_industrial'] as const)
@@ -222,7 +221,7 @@ export class RealHKGridStreamer {
       m.metalness = idx === 0 ? 0.34 : idx === 3 ? 0.28 : 0.08;
       m.roughness = idx === 0 ? 0.28 : idx === 3 ? 0.42 : 0.78;
       m.envMapIntensity = idx === 0 ? 0.75 : 0.42;
-      m.emissiveIntensity = idx === 0 ? 0.62 : 0.45;
+      m.emissiveIntensity = idx === 0 ? 0.28 : 0.2;
       return m;
     });
 
@@ -252,6 +251,7 @@ export class RealHKGridStreamer {
       color: '#636c78',
       roughness: 0.82,
       metalness: 0.08,
+      side: THREE.DoubleSide,
     });
     this.poleMat = new THREE.MeshStandardMaterial({
       color: '#3c4450',
@@ -259,12 +259,41 @@ export class RealHKGridStreamer {
       metalness: 0.55,
     });
     this.landMat = this.createSidewalkPaverMaterial(true);
-    this.neonSignMat = new THREE.MeshStandardMaterial({
+    // MeshBasicMaterial with vertexColors preserves each neon signboard's true HK cyan/crimson/gold/jade hue
+    // (MeshStandardMaterial emissive does NOT multiply vertexColors, which washed all signs to flat white)
+    this.neonSignMat = new THREE.MeshBasicMaterial({
       color: '#ffffff',
-      emissive: '#ffffff',
-      emissiveIntensity: 1.55,
-      roughness: 0.25,
       vertexColors: true,
+      side: THREE.DoubleSide,
+      toneMapped: false,
+    });
+  }
+
+  /**
+   * Synchronizes real streamed asphalt wetness, env reflections, and building window night glow
+   * with WeatherSystem transitions (clear daylight vs rainy neon night / typhoon).
+   */
+  applyEnvironmentTuning(roadRoughness: number, wetReflect: number, nightFactor: number): void {
+    const isWet = roadRoughness < 0.35;
+    const targetRoadRough = isWet ? Math.max(0.11, roadRoughness * 0.72) : Math.max(0.46, roadRoughness);
+    const targetRoadMetal = isWet ? 0.36 : 0.10;
+    const targetEnv = isWet ? 0.9 + wetReflect * 0.65 : 0.45;
+
+    for (const rm of [this.roadMat, this.highwayMat, this.intersectionMat]) {
+      rm.roughness = targetRoadRough;
+      rm.metalness = targetRoadMetal;
+      rm.envMapIntensity = targetEnv;
+      rm.needsUpdate = true;
+    }
+
+    this.sidewalkMat.roughness = isWet ? 0.32 : 0.84;
+    this.sidewalkMat.metalness = isWet ? 0.16 : 0.04;
+    this.sidewalkMat.envMapIntensity = isWet ? 0.75 : 0.3;
+
+    this.buildingMats.forEach((bm, idx) => {
+      const baseGlow = idx === 0 ? 0.18 : 0.12;
+      const nightGlow = idx === 0 ? 1.12 : 0.86;
+      bm.emissiveIntensity = baseGlow + nightFactor * nightGlow;
     });
   }
 
@@ -677,7 +706,7 @@ export class RealHKGridStreamer {
       const x1 = x0 + cellRes;
       const z1 = z0 + cellRes;
       const base = landAcc.pos.length / 3;
-      const y = -0.06;
+      const y = -0.04;
       landAcc.pos.push(x0, y, z0, x0, y, z1, x1, y, z1, x1, y, z0);
       landAcc.norm.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
       landAcc.uv.push(0, 0, 0, 1, 1, 1, 1, 0);
@@ -711,6 +740,9 @@ export class RealHKGridStreamer {
       z1: number;
       halfW: number;
     }> = [];
+    // Spatial hash (32m buckets) accelerates point-to-road clearance from O(S^2) to O(S)
+    const SEG_BUCKET = 32;
+    const segGrid = new Map<string, number[]>();
 
     for (let rIdx = 0; rIdx < data.roads.length; rIdx++) {
       const road = data.roads[rIdx];
@@ -721,20 +753,43 @@ export class RealHKGridStreamer {
         if (!isHarbourTunnel) continue;
       }
       surfaceRoads.push({ rIdx, road });
+      // Only ground-level roads block sidewalks & streetlamps (elevated flyovers pass overhead at 5.2m–8.8m)
+      if (road.elev >= 1) continue;
       const hw = road.width * 0.5;
       for (let i = 0; i < road.points.length - 1; i++) {
         const [x0, z0] = road.points[i];
         const [x1, z1] = road.points[i + 1];
         if (Math.hypot(x1 - x0, z1 - z0) >= 0.25) {
+          const segIdx = surfaceSegs.length;
           surfaceSegs.push({ rIdx, x0, z0, x1, z1, halfW: hw });
+          const pad = hw + 3.0;
+          const minBx = Math.floor((Math.min(x0, x1) - pad) / SEG_BUCKET);
+          const maxBx = Math.floor((Math.max(x0, x1) + pad) / SEG_BUCKET);
+          const minBz = Math.floor((Math.min(z0, z1) - pad) / SEG_BUCKET);
+          const maxBz = Math.floor((Math.max(z0, z1) + pad) / SEG_BUCKET);
+          for (let bx = minBx; bx <= maxBx; bx++) {
+            for (let bz = minBz; bz <= maxBz; bz++) {
+              const bk = `${bx}_${bz}`;
+              let arr = segGrid.get(bk);
+              if (!arr) {
+                arr = [];
+                segGrid.set(bk, arr);
+              }
+              arr.push(segIdx);
+            }
+          }
         }
       }
     }
 
-    // Exact point-to-all-surface-roads clearance helper (guarantees ZERO lamps, sidewalks, or railings ever land on asphalt!)
+    // Exact point-to-all-surface-roads clearance helper (O(1) spatial hash lookup; ZERO lamps/sidewalks on asphalt!)
     const isClearOfAllRoads = (px: number, pz: number, extraMargin: number): boolean => {
-      for (let s = 0; s < surfaceSegs.length; s++) {
-        const seg = surfaceSegs[s];
+      const bx = Math.floor(px / SEG_BUCKET);
+      const bz = Math.floor(pz / SEG_BUCKET);
+      const bucket = segGrid.get(`${bx}_${bz}`);
+      if (!bucket) return true;
+      for (let k = 0; k < bucket.length; k++) {
+        const seg = surfaceSegs[bucket[k]];
         const lim = seg.halfW + extraMargin;
         if (distToSegSq(px, pz, seg.x0, seg.z0, seg.x1, seg.z1) < lim * lim) {
           return false;
@@ -767,8 +822,8 @@ export class RealHKGridStreamer {
       }
     }
 
-    // Stamp clean dark-asphalt circular junction pads over intersections so yellow/white lines never form messy X-crossings
-    const juncY = 0.275;
+    // Stamp clean dark-asphalt circular junction pads flush with y=0 roads (never burying tires/feet!)
+    const juncY = 0.04;
     for (const b of juncBuckets.values()) {
       if (b.roadIds.size < 2) continue;
       const cxJ = b.sumX / b.count;
@@ -792,16 +847,20 @@ export class RealHKGridStreamer {
     }
 
     let lampBudget = 24;
-    const chunkRoadBias = (((data.cx * 7 + data.cz * 13) & 3) * 0.004);
+    const chunkRoadBias = ((data.cx * 7 + data.cz * 13) & 3) * 0.0012;
     for (const { rIdx, road } of surfaceRoads) {
       const pts = road.points;
       const acc = road.isHighway ? hwyAcc : streetAcc;
       const halfW = road.width * 0.5;
       const isFlyover = road.elev >= 1;
-      // Distinct per-road + alternating per-segment height stagger eliminates all Z-fighting at intersections & polyline joints
-      const microY = (rIdx % 16) * 0.007 + chunkRoadBias;
-      const roadBaseY = (isFlyover ? 0.36 : road.isHighway ? 0.16 : 0.04) + microY;
+      // Surface streets stay within 0.002–0.036m so y=0 pedestrians & vehicle tires NEVER clip into asphalt!
+      // Elevated expressways/flyovers (e.g. Tsing Kwai Highway elev=2) span overhead at real viaduct height (5.2m / 8.8m).
+      const microY = (rIdx % 10) * 0.002 + chunkRoadBias;
+      const roadBaseY = isFlyover
+        ? (road.elev >= 2 ? 8.8 : 5.2) + microY
+        : (road.isHighway ? 0.012 : 0.002) + microY;
       let accLen = 0;
+      let nextPierDist = 18;
 
       for (let i = 0; i < pts.length - 1; i++) {
         const [x0, z0] = pts[i];
@@ -811,7 +870,7 @@ export class RealHKGridStreamer {
         const segLen = Math.hypot(dx, dz);
         if (segLen < 0.25) continue;
 
-        const y = roadBaseY + (i & 1) * 0.0035;
+        const y = roadBaseY + (i & 1) * 0.0015;
         const ux = dx / segLen;
         const uz = dz / segLen;
         const nx = -uz; // right-side unit normal
@@ -837,8 +896,8 @@ export class RealHKGridStreamer {
         acc.uv.push(0, v0, 1, v0, 1, v1, 0, v1);
         acc.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
 
-        // Elevated Flyover Concrete Parapet Guardrails (天橋高架分層護欄)
-        if (isFlyover && segLen >= 6) {
+        // Elevated Flyover Concrete Parapet Guardrails + Deck Underside + Support Piers (天橋高架分層結構)
+        if (isFlyover && segLen >= 5) {
           for (const side of [-1, 1]) {
             const ox0 = x0 + rx * side * 1.03;
             const oz0 = z0 + rz * side * 1.03;
@@ -847,23 +906,41 @@ export class RealHKGridStreamer {
             const vb = viaductAcc.pos.length / 3;
             const bnx = nx * side;
             const bnz = nz * side;
-            viaductAcc.pos.push(
-              ox0, y, oz0,
-              ox1, y, oz1,
-              ox1, y + 1.05, oz1,
-              ox0, y + 1.05, oz0
-            );
+            if (side > 0) {
+              viaductAcc.pos.push(
+                ox0, y - 0.55, oz0,
+                ox1, y - 0.55, oz1,
+                ox1, y + 1.05, oz1,
+                ox0, y + 1.05, oz0
+              );
+            } else {
+              viaductAcc.pos.push(
+                ox1, y - 0.55, oz1,
+                ox0, y - 0.55, oz0,
+                ox0, y + 1.05, oz0,
+                ox1, y + 1.05, oz1
+              );
+            }
             viaductAcc.norm.push(bnx, 0, bnz, bnx, 0, bnz, bnx, 0, bnz, bnx, 0, bnz);
             viaductAcc.uv.push(0, 0, 1, 0, 1, 1, 0, 1);
             viaductAcc.idx.push(vb, vb + 1, vb + 2, vb, vb + 2, vb + 3);
           }
+          if (accLen >= nextPierDist) {
+            nextPierDist = accLen + 36;
+            const pmx = (x0 + x1) * 0.5;
+            const pmz = (z0 + z1) * 0.5;
+            if (isClearOfAllRoads(pmx, pmz, 0.8)) {
+              const pierH = Math.max(2, y - 0.4);
+              pushBox(viaductAcc, pmx, pierH * 0.5, pmz, 1.5, pierH, 1.5);
+            }
+          }
           continue;
         }
 
-        // Raised Hong Kong Interlocking-Brick Sidewalks (+0.20m curb) & Classic White Pedestrian Railings (行人路＋欄杆)
+        // Raised Hong Kong Interlocking-Brick Sidewalks (+0.18m curb) & Classic White Pedestrian Railings (行人路＋欄杆)
         if (segLen >= 7) {
           const swWidth = 2.6;
-          const swY = 0.22;
+          const swY = 0.18;
           const trim = Math.min(2.2, segLen * 0.16);
           const sx0 = x0 + ux * trim;
           const sz0 = z0 + uz * trim;
@@ -920,23 +997,23 @@ export class RealHKGridStreamer {
                 sidewalkAcc.uv.push(0, 0, 1, 0, 1, sv, 0, sv);
                 sidewalkAcc.idx.push(sb, sb + 1, sb + 2, sb, sb + 2, sb + 3);
 
-                // Vertical granite curb face facing the roadway (石壆)
+                // Vertical granite curb face facing OUTWARD toward the roadway (correct CCW winding!)
                 const cb = sidewalkAcc.pos.length / 3;
                 const cnx = -nx * side;
                 const cnz = -nz * side;
                 if (side > 0) {
                   sidewalkAcc.pos.push(
-                    ix0, 0.0, iz0,
-                    ix1, 0.0, iz1,
-                    ix1, swY, iz1,
-                    ix0, swY, iz0
-                  );
-                } else {
-                  sidewalkAcc.pos.push(
                     ix1, 0.0, iz1,
                     ix0, 0.0, iz0,
                     ix0, swY, iz0,
                     ix1, swY, iz1
+                  );
+                } else {
+                  sidewalkAcc.pos.push(
+                    ix0, 0.0, iz0,
+                    ix1, 0.0, iz1,
+                    ix1, swY, iz1,
+                    ix0, swY, iz0
                   );
                 }
                 sidewalkAcc.norm.push(cnx, 0, cnz, cnx, 0, cnz, cnx, 0, cnz, cnx, 0, cnz);
@@ -992,12 +1069,12 @@ export class RealHKGridStreamer {
             const mz = midZ + nz * side * (halfW + 1.35);
             if (isClearOfAllRoads(mx, mz, 1.15)) {
               lampBudget--;
-              pushBox(poleAcc, mx, 0.22 + 3.8, mz, 0.22, 7.6, 0.22);
+              pushBox(poleAcc, mx, 0.18 + 3.8, mz, 0.22, 7.6, 0.22);
               // Cantilever arm reaching cleanly over road edge
               const armX = mx - nx * side * 1.45;
               const armZ = mz - nz * side * 1.45;
-              pushBox(poleAcc, (mx + armX) * 0.5, 0.22 + 7.55, (mz + armZ) * 0.5, 0.16, 0.14, 1.9);
-              pushBox(neonAcc, armX, 0.22 + 7.42, armZ, 0.65, 0.16, 0.45, [1.0, 0.88, 0.65]);
+              pushBox(poleAcc, (mx + armX) * 0.5, 0.18 + 7.55, (mz + armZ) * 0.5, 0.16, 0.14, 1.9);
+              pushBox(neonAcc, armX, 0.18 + 7.42, armZ, 0.65, 0.16, 0.45, [1.0, 0.88, 0.65]);
               break;
             }
           }
@@ -1150,7 +1227,8 @@ export class RealHKGridStreamer {
           tint[0], tint[1], tint[2],
           tint[0], tint[1], tint[2]
         );
-        acc.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+        // Outward CCW winding matching outward normal (nx, 0, nz) — fixes inside-out back-face culled facades!
+        acc.idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
 
         // Dense 3D Perpendicular Protruding Hong Kong / Mong Kok Neon Signboards (伸出式立體霓虹招牌)
         const stride = isDenseNeonDistrict ? 4 : 11;
@@ -1273,7 +1351,12 @@ export class RealHKGridStreamer {
 
   private unloadChunk(chunk: LoadedChunk): void {
     this.root.remove(chunk.group);
-    AssetRegistry.disposeObject3D(chunk.group);
+    // Dispose ONLY per-chunk geometries; materials are owned & shared across all chunks until dispose()!
+    chunk.group.traverse((obj) => {
+      if (obj instanceof THREE.Mesh) {
+        obj.geometry?.dispose();
+      }
+    });
     for (const cid of chunk.colliderIds) {
       this.collisions.removeBox(cid);
     }

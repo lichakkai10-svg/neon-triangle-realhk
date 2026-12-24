@@ -86,6 +86,8 @@ export class GameEngine {
   private composer: EffectComposer | null = null;
   private bloomPass: UnrealBloomPass | null = null;
   private lastSceneDrawCalls = 0;
+  private minimapTimer = 0;
+  private interiorAnchorPos: { x: number; z: number } | null = null;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -151,7 +153,7 @@ export class GameEngine {
     };
     this.composer.addPass(renderPass);
     this.bloomPass = new UnrealBloomPass(
-      new THREE.Vector2(window.innerWidth, window.innerHeight),
+      new THREE.Vector2(Math.max(1, Math.floor(window.innerWidth * 0.5)), Math.max(1, Math.floor(window.innerHeight * 0.5))),
       0.42,
       0.55,
       0.88
@@ -208,7 +210,14 @@ export class GameEngine {
           const idx = order.indexOf(this.protagonists.getActiveId());
           this.handleSwitchProtagonist(order[(idx + 1) % order.length]);
         },
-        onInteractClick: () => this.handleInteract(),
+        onInteractClick: () => {
+          const prompt = this.buildContextualPrompt();
+          if (prompt && prompt.startsWith('[F]')) {
+            this.handleEnterExitVehicle();
+          } else {
+            this.handleInteract();
+          }
+        },
         onOpenSettings: () => this.openSettings(),
         onCloseModal: () => {},
         onSelectMTRStation: (id) => this.travelMTR(id),
@@ -221,11 +230,13 @@ export class GameEngine {
         onStartFightClub: () => this.startColoaneFightClub(),
         onSetQuality: (q) => this.setQuality(q),
         onSetHK3DTilesMode: (mode) => {
+          this.saveState.hk3dTilesMode = mode;
+          this.persistSave();
           const reg = this.regions.getActiveRegion();
           if (reg instanceof HKMacauRegion) {
             reg.set3DTilesMode(mode);
             const labels = {
-              off: '實景相片貼圖＋200+ 政府實景大廈（預設全彩模式）',
+              off: '實景相片貼圖＋211 幢政府實景大廈（預設全彩模式）',
               photomesh: '全港 Open3Dhk 傾斜航拍實景 3D Tiles（連山坡樹木天台）',
               buildings: '全港 3D-BIT00 純白結構模型（地政總署 3DSD）',
             } as const;
@@ -242,7 +253,11 @@ export class GameEngine {
           this.input.setTouchOverride(val);
           this.hud.syncTouchVisibility();
         },
-        onToggleMute: () => this.audio.setMuted(true),
+        onToggleMute: () => {
+          const muted = this.audio.toggleMute();
+          this.hud.showToast(muted ? '音效已靜音' : '音效已恢復', 2);
+          return muted;
+        },
         onResetSave: () => {
           SaveSystem.clear();
           window.location.reload();
@@ -268,7 +283,10 @@ export class GameEngine {
     this.renderer.setSize(window.innerWidth, window.innerHeight, false);
     this.composer?.setPixelRatio(pr);
     this.composer?.setSize(window.innerWidth, window.innerHeight);
-    this.bloomPass?.setSize(window.innerWidth, window.innerHeight);
+    this.bloomPass?.setSize(
+      Math.max(1, Math.floor(window.innerWidth * 0.5)),
+      Math.max(1, Math.floor(window.innerHeight * 0.5))
+    );
     this.cameraCtrl?.resize(window.innerWidth / Math.max(1, window.innerHeight));
   }
 
@@ -283,10 +301,27 @@ export class GameEngine {
 
   private loadRegionForProtagonist(p: { regionId: 'hk-macau' | 'taiwan'; x: number; z: number }): void {
     const reg = this.regions.loadRegion(p.regionId);
+    const q = this.saveState.quality;
+    const streamRad = q === 'low' ? 1 : 2;
     if (reg instanceof HKMacauRegion) {
-      reg.init3DTiles(this.renderer, this.cameraCtrl.camera, this.saveState.quality);
+      reg.setStreamQualityRadius(streamRad, q);
+      if (this.saveState.hk3dTilesMode) {
+        reg.set3DTilesMode(this.saveState.hk3dTilesMode);
+      }
+      reg.init3DTiles(this.renderer, this.cameraCtrl.camera, q);
+    } else if (reg instanceof TaiwanRegion) {
+      reg.setStreamQualityRadius(streamRad);
     }
-    const qCfg = QUALITY_SETTINGS[this.saveState.quality];
+
+    // Forward WeatherSystem road wetness & building night glow directly into real streamed grids
+    this.weather.setEnvironmentTuningListener((roadRoughness, wetReflect, nightFactor) => {
+      const cur = this.regions.getActiveRegion();
+      if (cur instanceof HKMacauRegion || cur instanceof TaiwanRegion) {
+        cur.applyEnvironmentTuning(roadRoughness, wetReflect, nightFactor);
+      }
+    });
+
+    const qCfg = QUALITY_SETTINGS[q];
     this.vehicles.populateRegion(
       reg.vehicleSpawns,
       reg.roadNodes,
@@ -376,13 +411,17 @@ export class GameEngine {
       return;
     }
 
-    // Stream real 1:1 open-data spatial chunks (Hong Kong, Macau, or Taiwan 7 Cities)
-    if (region instanceof HKMacauRegion) {
-      region.streamAround(p.x, p.z);
-      region.set3DTilesDaylight(day01);
-      region.update3DTiles(p.x, this.cameraCtrl.camera, this.renderer);
-    } else if (region instanceof TaiwanRegion) {
-      region.streamAround(p.x, p.z);
+    const modalOpen = this.hud.isModalOpen();
+
+    // Stream real 1:1 open-data spatial chunks ONLY while outdoors (prevents interior (0,3.2) from unloading Kwai Chung!)
+    if (!this.interiors.isInside() && !modalOpen) {
+      if (region instanceof HKMacauRegion) {
+        region.streamAround(p.x, p.z);
+        region.set3DTilesDaylight(day01);
+        region.update3DTiles(p.x, this.cameraCtrl.camera, this.renderer);
+      } else if (region instanceof TaiwanRegion) {
+        region.streamAround(p.x, p.z);
+      }
     }
 
     // Consume discrete actions
@@ -391,14 +430,14 @@ export class GameEngine {
     }
 
     const snap = this.input.sample();
-    if (!this.hud.isModalOpen()) {
+    if (!modalOpen) {
       this.cameraCtrl.addLookDelta(snap.lookDeltaX, snap.lookDeltaY);
       this.cameraCtrl.addZoom(snap.zoomDelta);
+      // Ability time dilation & energy regen pause cleanly while Settings / modal is open
+      this.protagonists.update(realDt);
     }
 
-    // Ability time dilation (Kit 0.5x bullet time driving, Wen-Tao 0.65x tactical lock)
-    this.protagonists.update(realDt);
-    const timeScale = this.hud.isModalOpen()
+    const timeScale = modalOpen
       ? 0
       : this.protagonists.getWorldTimeScale(this.activeVehicle !== null);
     const worldDt = realDt * timeScale;
@@ -411,44 +450,53 @@ export class GameEngine {
     const camMode = this.resolveCameraMode(snap.aim);
     const targetY = this.interiors.isInside() ? 0 : p.y;
     const speedKmh = this.activeVehicle ? this.activeVehicle.state.speedMs * 3.6 : 0;
-    this.cameraCtrl.update(realDt, {
-      x: p.x,
-      y: targetY,
-      z: p.z,
-      yaw: this.activeVehicle ? this.activeVehicle.state.yaw : p.yaw,
-      mode: camMode,
-      speedKmh,
-    });
+    if (!modalOpen) {
+      this.cameraCtrl.update(realDt, {
+        x: p.x,
+        y: targetY,
+        z: p.z,
+        yaw: this.activeVehicle ? this.activeVehicle.state.yaw : p.yaw,
+        mode: camMode,
+        speedKmh,
+      });
+    }
 
     // Render HDR bloom frame & sample 3D scene Draw Calls telemetry
     const drawCalls = this.renderSceneFrame();
 
-    // Update Minimap & HUD with real streamed HK / Macau / Taiwan streets & landmarks
-    const district = region.getDistrictAt(p.x, p.z);
+    // Use saved exterior anchor coordinates while inside an interior so district & radar never jump to Central!
+    const mapX = this.interiors.isInside() && this.interiorAnchorPos ? this.interiorAnchorPos.x : p.x;
+    const mapZ = this.interiors.isInside() && this.interiorAnchorPos ? this.interiorAnchorPos.z : p.z;
+    const district = region.getDistrictAt(mapX, mapZ);
     const hasStreamer = region instanceof HKMacauRegion || region instanceof TaiwanRegion;
-    const realStreet = hasStreamer ? region.getNearestStreet(p.x, p.z) : null;
-    const realLandmark = hasStreamer ? region.getNearestLandmark(p.x, p.z) : null;
+    const realStreet = hasStreamer ? region.getNearestStreet(mapX, mapZ) : null;
+    const realLandmark = hasStreamer ? region.getNearestLandmark(mapX, mapZ) : null;
     const activeMission = this.missions.getActive();
     const wp = activeMission ? activeMission.spec.waypoints[activeMission.stepIndex] : null;
     const veh = this.activeVehicle;
     const marineRad = veh ? getMarineRadarDetectionRadius(veh.state) : 130;
 
-    this.hud.minimap.render(
-      {
-        playerX: p.x,
-        playerZ: p.z,
-        playerYaw: veh ? veh.state.yaw : this.cameraCtrl.getWalkCameraYaw(),
-        roadNodes: region.roadNodes,
-        realRoads: hasStreamer ? region.getNearbyRealRoads(p.x, p.z) : undefined,
-        zones: region.interactiveZones,
-        police: this.vehicles.getPoliceVehicles(),
-        waypoint: wp,
-        marinePolicePos: this.peds.getMarinePolicePosition(),
-        marineRadarRadius: marineRad,
-        isTaiwan: region.id === 'taiwan',
-      },
-      this.elapsed
-    );
+    // Throttle 2D Canvas minimap redraw to ~15 Hz (and pause while modal open) to save CPU/fillrate
+    this.minimapTimer += realDt;
+    if (!modalOpen && this.minimapTimer >= 0.065) {
+      this.minimapTimer = 0;
+      this.hud.minimap.render(
+        {
+          playerX: mapX,
+          playerZ: mapZ,
+          playerYaw: veh ? veh.state.yaw : this.cameraCtrl.getWalkCameraYaw(),
+          roadNodes: region.roadNodes,
+          realRoads: hasStreamer ? region.getNearbyRealRoads(mapX, mapZ) : undefined,
+          zones: region.interactiveZones,
+          police: this.vehicles.getPoliceVehicles(),
+          waypoint: wp,
+          marinePolicePos: this.peds.getMarinePolicePosition(),
+          marineRadarRadius: marineRad,
+          isTaiwan: region.id === 'taiwan',
+        },
+        this.elapsed
+      );
+    }
 
     const liveDistrictZh = this.interiors.isInside()
       ? this.interiors.getActiveDescriptor()?.nameZh ?? district.nameZh
@@ -1041,6 +1089,7 @@ export class GameEngine {
 
     if (z.interiorId) {
       this.activeVehicle = null;
+      this.interiorAnchorPos = { x: p.x, z: p.z };
       const desc = this.interiors.enter(z.interiorId, new THREE.Vector3(p.x, p.y, p.z));
       if (desc) {
         this.regions.setExteriorVisible(false);
@@ -1048,7 +1097,10 @@ export class GameEngine {
         p.y = 0;
         p.z = 3.2;
         p.yaw = Math.PI;
+        this.cameraCtrl.snapTo({ x: p.x, y: p.y, z: p.z, yaw: p.yaw, mode: 'interior' });
         this.hud.openInteriorModal(desc);
+      } else {
+        this.interiorAnchorPos = null;
       }
       return;
     }
@@ -1152,10 +1204,12 @@ export class GameEngine {
     const p = this.protagonists.getActive();
     if (actionId === 'exit_interior') {
       const ret = this.interiors.exit();
+      this.interiorAnchorPos = null;
       this.regions.setExteriorVisible(true);
       p.x = ret.x;
       p.y = ret.y;
       p.z = ret.z;
+      this.cameraCtrl.snapTo({ x: p.x, y: p.y, z: p.z, yaw: p.yaw, mode: 'onFoot' });
       return;
     }
 
@@ -1517,9 +1571,11 @@ export class GameEngine {
       quality: this.saveState.quality,
       hk3dTilesMode: activeReg instanceof HKMacauRegion ? activeReg.get3DTilesMode() : 'off',
       hk3dTilesLoadedCount: activeReg instanceof HKMacauRegion ? activeReg.get3DTilesLoadedCount() : 0,
+      hk3dTilesFailedReason: activeReg instanceof HKMacauRegion ? activeReg.get3DTilesFailedReason() : null,
       weather: this.weather.getWeather(),
       timeOfDay: this.weather.getTimeOfDay(),
       touchEnabled: this.input.shouldShowTouchHUD(),
+      isMuted: this.audio.isMuted(),
     });
   }
 
@@ -1528,8 +1584,11 @@ export class GameEngine {
     this.applyRendererSize();
     this.weather.setQuality(q);
     const activeReg = this.regions.getActiveRegion();
+    const rad = q === 'low' ? 1 : 2;
     if (activeReg instanceof HKMacauRegion) {
-      activeReg.setStreamQualityRadius(q === 'low' ? 1 : 2, q);
+      activeReg.setStreamQualityRadius(rad, q);
+    } else if (activeReg instanceof TaiwanRegion) {
+      activeReg.setStreamQualityRadius(rad);
     }
     this.hud.showToast(`畫質已切換至：${q.toUpperCase()}`, 2.2);
     this.persistSave();

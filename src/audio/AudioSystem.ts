@@ -92,6 +92,15 @@ export class AudioSystem {
     }
   }
 
+  isMuted(): boolean {
+    return this.muted;
+  }
+
+  toggleMute(): boolean {
+    this.setMuted(!this.muted);
+    return this.muted;
+  }
+
   cycleRadio(): string {
     this.stationIdx = (this.stationIdx + 1) % (RADIO_STATIONS.length + 1);
     return this.getRadioLabel();
