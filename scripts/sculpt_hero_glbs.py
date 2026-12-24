@@ -378,7 +378,8 @@ def build_protagonist_glb(filename, jacket_rgb, shirt_rgb, pants_rgb):
 
     # 1. Athletic tapered human torso + fitted streetwear/tactical jacket (pelvis -> waist -> chest -> sloped shoulders)
     torso_rings = [
-        (0.0, 0.0, 0.84, 0.165, 0.115),   # Hips / hem
+        (0.0, 0.0, 0.77, 0.168, 0.118),   # Lower jacket hem overlapping pelvis cleanly
+        (0.0, 0.0, 0.85, 0.165, 0.115),   # Hips / hem
         (0.0, 0.0, 0.96, 0.155, 0.108),   # Tapered waist
         (0.0, -0.005, 1.12, 0.178, 0.122), # Ribcage
         (0.0, -0.008, 1.28, 0.215, 0.132), # Broad athletic chest
@@ -409,7 +410,7 @@ def build_protagonist_glb(filename, jacket_rgb, shirt_rgb, pants_rgb):
     )
     loft_ellipse_limb(
         "Belt",
-        [(0, 0, 0.87, 0.168, 0.118), (0, 0, 0.91, 0.164, 0.115)],
+        [(0, 0, 0.84, 0.172, 0.122), (0, 0, 0.90, 0.168, 0.118)],
         belt_mat,
         segs=18,
         subsurf=0,
@@ -476,8 +477,9 @@ def build_protagonist_glb(filename, jacket_rgb, shirt_rgb, pants_rgb):
     loft_ellipse_limb(
         "Pelvis",
         [
-            (0, 0.0, 0.76, 0.158, 0.106),
-            (0, 0.0, 0.86, 0.164, 0.112),
+            (0, 0.0, 0.74, 0.158, 0.108),
+            (0, 0.0, 0.84, 0.164, 0.114),
+            (0, 0.0, 0.92, 0.160, 0.110),
         ],
         pants,
         segs=18,
@@ -485,7 +487,7 @@ def build_protagonist_glb(filename, jacket_rgb, shirt_rgb, pants_rgb):
     )
     for side in (-1, 1):
         leg_rings = [
-            (side * 0.088, 0.0, 0.82, 0.082, 0.086),   # Upper thigh joined cleanly into pelvis
+            (side * 0.088, 0.0, 0.86, 0.084, 0.088),   # Upper thigh joined deeply into pelvis
             (side * 0.095, -0.004, 0.64, 0.072, 0.076), # Mid thigh
             (side * 0.098, -0.008, 0.46, 0.060, 0.064), # Knee
             (side * 0.098, 0.004, 0.28, 0.056, 0.060),  # Calf

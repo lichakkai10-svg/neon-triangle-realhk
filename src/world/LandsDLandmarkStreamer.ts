@@ -74,17 +74,17 @@ export class LandsDLandmarkStreamer {
       if (!resp.ok) return;
       const data = (await resp.json()) as LandsDManifest;
       if (this.disposed) return;
-      this.entries = data.landmarks ?? [];
+      this.entries = (data.landmarks ?? []).filter((e) => e.height >= 18);
       this.lastCheckX = Number.NaN;
       this.lastCheckZ = Number.NaN;
 
       if (this.onManifestReady && this.entries.length > 0) {
         this.onManifestReady(
           this.entries.map((e) => ({
-            minX: e.minX - 2.5,
-            maxX: e.maxX + 2.5,
-            minZ: e.minZ - 2.5,
-            maxZ: e.maxZ + 2.5,
+            minX: e.minX - 2.0,
+            maxX: e.maxX + 2.0,
+            minZ: e.minZ - 2.0,
+            maxZ: e.maxZ + 2.0,
           }))
         );
       }
@@ -192,16 +192,23 @@ export class LandsDLandmarkStreamer {
 
         this.root.add(grp);
         const colliderId = `landsd_${entry.id}`;
-        this.collisions.addBox({
-          id: colliderId,
-          minX: entry.minX + 0.6,
-          maxX: entry.maxX - 0.6,
-          minY: 0,
-          maxY: entry.height,
-          minZ: entry.minZ + 0.6,
-          maxZ: entry.maxZ - 0.6,
-          tag: 'building',
-        });
+        const bw = entry.maxX - entry.minX;
+        const bd = entry.maxZ - entry.minZ;
+        // Use a tight inner core collider so L-shaped/diagonal HK towers never block adjacent streets!
+        if (entry.height >= 24 && bw >= 8 && bd >= 8 && bw <= 95 && bd <= 95) {
+          const padX = Math.max(2.2, bw * 0.22);
+          const padZ = Math.max(2.2, bd * 0.22);
+          this.collisions.addBox({
+            id: colliderId,
+            minX: entry.minX + padX,
+            maxX: entry.maxX - padX,
+            minY: 0,
+            maxY: entry.height,
+            minZ: entry.minZ + padZ,
+            maxZ: entry.maxZ - padZ,
+            tag: 'building',
+          });
+        }
         this.loaded.set(entry.id, { group: grp, colliderId });
       },
       undefined,

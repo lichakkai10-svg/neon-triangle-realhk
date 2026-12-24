@@ -223,6 +223,9 @@ export class RealHKGridStreamer {
       color: theme === 'macau' ? '#6b655c' : theme === 'taiwan' ? '#4f555e' : '#4a525e',
       roughness: 0.88,
       metalness: 0.04,
+      polygonOffset: true,
+      polygonOffsetFactor: 2,
+      polygonOffsetUnits: 2,
     });
     this.neonSignMat = new THREE.MeshStandardMaterial({
       color: '#ffffff',
@@ -324,6 +327,9 @@ export class RealHKGridStreamer {
       map: tex,
       roughness: 0.44,
       metalness: 0.12,
+      polygonOffset: true,
+      polygonOffsetFactor: isHighway ? -2 : -1,
+      polygonOffsetUnits: isHighway ? -2 : -1,
     });
   }
 
@@ -581,15 +587,15 @@ export class RealHKGridStreamer {
       (this.theme === 'taiwan' && Math.abs(ox) < 2500 && Math.abs(oz) < 2500) ||
       this.theme === 'macau';
 
-    // 1. Merged Urban Land Sidewalk Pads
+    // 1. Merged Urban Land Sidewalk Pads (exact integer grid, zero overlap)
     const landAcc = createAcc();
     for (const [gx, gz] of data.landCells) {
       const x0 = ox + gx * cellRes;
       const z0 = oz + gz * cellRes;
-      const x1 = x0 + cellRes + 0.15;
-      const z1 = z0 + cellRes + 0.15;
+      const x1 = x0 + cellRes;
+      const z1 = z0 + cellRes;
       const base = landAcc.pos.length / 3;
-      const y = -0.05;
+      const y = -0.06;
       landAcc.pos.push(x0, y, z0, x0, y, z1, x1, y, z1, x1, y, z0);
       landAcc.norm.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
       landAcc.uv.push(0, 0, 0, 1, 1, 1, 1, 0);
@@ -611,13 +617,17 @@ export class RealHKGridStreamer {
 
     let lampBudget = 28; // Cap streetlamp count per chunk for crisp silhouette & fast batching
 
-    for (const road of data.roads) {
+    const chunkRoadBias = (((data.cx * 7 + data.cz * 13) & 3) * 0.004);
+    for (let rIdx = 0; rIdx < data.roads.length; rIdx++) {
+      const road = data.roads[rIdx];
       const pts = road.points;
       if (pts.length < 2) continue;
       const acc = road.isHighway ? hwyAcc : streetAcc;
       const halfW = road.width * 0.5;
       const isFlyover = road.elev >= 1;
-      const y = isFlyover ? 0.24 : road.isHighway ? 0.12 : 0.06;
+      // Distinct per-road + alternating per-segment height stagger eliminates all Z-fighting at intersections & polyline joints!
+      const microY = (rIdx % 16) * 0.007 + chunkRoadBias;
+      const roadBaseY = (isFlyover ? 0.36 : road.isHighway ? 0.18 : 0.04) + microY;
       let accLen = 0;
 
       for (let i = 0; i < pts.length - 1; i++) {
@@ -628,6 +638,7 @@ export class RealHKGridStreamer {
         const segLen = Math.hypot(dx, dz);
         if (segLen < 0.25) continue;
 
+        const y = roadBaseY + (i & 1) * 0.0035;
         const rx = (-dz / segLen) * halfW;
         const rz = (dx / segLen) * halfW;
 
@@ -636,8 +647,8 @@ export class RealHKGridStreamer {
         const v1 = (accLen + segLen) / 16;
         accLen += segLen;
 
-        const ex = (dx / segLen) * 0.35;
-        const ez = (dz / segLen) * 0.35;
+        const ex = (dx / segLen) * 0.18;
+        const ez = (dz / segLen) * 0.18;
 
         acc.pos.push(
           x0 - ex - rx, y, z0 - ez - rz,
@@ -878,11 +889,11 @@ export class RealHKGridStreamer {
         }
       }
 
-      // Collision AABB
+      // Collision AABB (skip low walkways/overpasses & giant courtyard bounding boxes so open streets stay passable)
       const w = b.maxX - b.minX;
       const d = b.maxZ - b.minZ;
-      if (w >= 4 && d >= 4) {
-        const pad = Math.min(0.8, Math.min(w, d) * 0.12);
+      if (h >= 8 && w >= 4 && d >= 4 && w <= 90 && d <= 90) {
+        const pad = Math.min(2.2, Math.min(w, d) * 0.18);
         const cid = `cb_${this.theme}_${key}_${bi}`;
         this.collisions.addBox({
           id: cid,

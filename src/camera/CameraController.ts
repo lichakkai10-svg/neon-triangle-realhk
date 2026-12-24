@@ -32,7 +32,7 @@ export class CameraController {
   private menuAngle = 0;
 
   constructor(aspect: number) {
-    this.camera = new THREE.PerspectiveCamera(CAMERA_SPECS.onFoot.fov, aspect, 0.15, 3200);
+    this.camera = new THREE.PerspectiveCamera(CAMERA_SPECS.onFoot.fov, aspect, 0.45, 2800);
     this.camera.position.copy(this.currentPos);
   }
 

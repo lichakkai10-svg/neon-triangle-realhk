@@ -505,12 +505,17 @@ button:active {
 }
 
 .phone-call-card {
+  position: fixed;
+  top: calc(var(--safe-t) + 54px);
+  left: calc(var(--safe-l) + 10px);
+  z-index: 35;
   pointer-events: auto;
-  width: 270px;
+  width: min(264px, 66vw);
   background: rgba(16, 22, 32, 0.94);
   border: 1px solid var(--cyan);
   border-radius: 8px;
   padding: 10px 12px;
+  box-shadow: 0 6px 22px rgba(0, 0, 0, 0.52);
 }
 .call-caller {
   font-size: 12px;
