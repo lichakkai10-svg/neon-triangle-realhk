@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { TilesRenderer } from '3d-tiles-renderer';
-import { GLTFExtensionsPlugin } from '3d-tiles-renderer/plugins';
+import { GLTFExtensionsPlugin, TilesFadePlugin } from '3d-tiles-renderer/plugins';
 import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
 import type { QualityPreset } from '../core/types';
 
@@ -39,7 +39,6 @@ function llhToEcef(latDeg: number, lonDeg: number, h: number): [number, number, 
  * Builds an exact right-handed proper rotation + translation Matrix4 (det = +1)
  * mapping WGS84 ECEF coordinates into Neon Triangle's HK1980 game frame:
  *   +X = East, +Y = Up (aligned to Central street level), +Z = South (-North).
- * Verified to 0.03m accuracy against Bank of China Tower (E=834740, N=815636).
  */
 function buildEcefToGameMatrix(groundOffsetY: number): THREE.Matrix4 {
   const lat = (ORIGIN_LAT_DEG * Math.PI) / 180.0;
@@ -72,8 +71,12 @@ function buildEcefToGameMatrix(groundOffsetY: number): THREE.Matrix4 {
 
 /**
  * Streams live official HKSAR Lands Department Cesium 3D Tiles across all 18 districts
- * of Hong Kong (Hong Kong Island, Kowloon, New Territories, Lantau) directly into Three.js
- * with GPU-compressed KTX2 textures (hardware ASTC on iPhone Safari) and automatic LOD.
+ * of Hong Kong (Hong Kong Island, Kowloon, New Territories, Lantau) directly into Three.js:
+ * - Hybrid rendering: discards blurry near-ground photomesh (< 3.8m within 88m of player) so
+ *   crisp procedural roads, curbs, railings, lamps & 3D trees render at street level while
+ *   keeping real aerial-scanned skyscrapers & distant skyline intact!
+ * - Unlit MeshBasicMaterial for photomesh (photos already contain baked sunlight & shadows).
+ * - TilesFadePlugin + loadSiblings=true to eliminate LOD pop-in & floating triangle shards.
  */
 export class HK3DTilesStreamer {
   readonly root = new THREE.Group();
@@ -98,6 +101,12 @@ export class HK3DTilesStreamer {
   private lastGroundSampleZ = Number.NaN;
   private lastGroundSampleTime = 0;
   private lastGroundSampleY: number | null = null;
+  private hybridUniforms = {
+    uPlayerPos: { value: new THREE.Vector3(242, 0, 29) },
+    uHideRadius: { value: 88.0 },
+    uHideHeight: { value: 3.8 },
+    uFadeBand: { value: 18.0 },
+  };
   private onLiveStateChange?: (live: boolean, mode: HK3DTilesMode) => void;
 
   constructor(onLiveStateChange?: (live: boolean, mode: HK3DTilesMode) => void) {
@@ -216,15 +225,16 @@ export class HK3DTilesStreamer {
   }
 
   private applyQualityBudgets(tiles: TilesRenderer, quality: QualityPreset): void {
-    // Balanced mobile/desktop 3D Tiles budgets so Safari & mid-range GPUs stay fluid without OOM
-    tiles.errorTarget = quality === 'high' ? 3.0 : quality === 'medium' ? 5.0 : 8.0;
-    tiles.maxDepth = 24;
-    tiles.loadSiblings = false;
-    tiles.downloadQueue.maxJobsPerOrigin = quality === 'low' ? 6 : quality === 'medium' ? 10 : 12;
+    // Keep loadSiblings=true so coarse & fine tiles never leave floating triangle holes,
+    // and keep mobile errorTarget <= 3.5 (ground below 3.8m is discarded near player, freeing GPU budget for buildings!)
+    tiles.errorTarget = quality === 'high' ? 2.2 : quality === 'medium' ? 2.9 : 3.5;
+    tiles.maxDepth = 26;
+    tiles.loadSiblings = true;
+    tiles.downloadQueue.maxJobsPerOrigin = quality === 'low' ? 8 : quality === 'medium' ? 12 : 16;
     tiles.parseQueue.maxJobs = quality === 'low' ? 2 : 4;
-    tiles.lruCache.minSize = quality === 'low' ? 80 : 160;
-    tiles.lruCache.maxSize = quality === 'high' ? 340 : quality === 'medium' ? 220 : 140;
-    tiles.lruCache.maxBytesSize = (quality === 'high' ? 160 : quality === 'medium' ? 110 : 75) * 1024 * 1024;
+    tiles.lruCache.minSize = quality === 'low' ? 110 : 180;
+    tiles.lruCache.maxSize = quality === 'high' ? 420 : quality === 'medium' ? 280 : 200;
+    tiles.lruCache.maxBytesSize = (quality === 'high' ? 185 : quality === 'medium' ? 135 : 105) * 1024 * 1024;
   }
 
   private clearConnectTimeout(): void {
@@ -240,6 +250,77 @@ export class HK3DTilesStreamer {
     this.failedReason = reason;
     this.unmountTileset();
     this.reportLive(false);
+  }
+
+  private convertPhotomeshMaterial(
+    origMat: THREE.Material | undefined,
+    hasVertexColors: boolean,
+    maxAniso: number
+  ): THREE.MeshBasicMaterial {
+    const src = origMat as THREE.MeshStandardMaterial | THREE.MeshBasicMaterial | undefined;
+    const map = src && 'map' in src ? src.map ?? null : null;
+    if (map) {
+      map.anisotropy = maxAniso;
+      map.magFilter = THREE.LinearFilter;
+      map.needsUpdate = true;
+    }
+
+    // Photomesh photos already contain baked sunlight & shadows — use unlit MeshBasicMaterial
+    // so they never turn muddy gray/dark under MeshStandardMaterial roughness!
+    const mat = new THREE.MeshBasicMaterial({
+      map,
+      color: this.tintColor.clone(),
+      vertexColors: hasVertexColors,
+      fog: true,
+    });
+
+    const uniforms = this.hybridUniforms;
+    mat.customProgramCacheKey = () => 'hk-hybrid-photomesh-v1';
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uPlayerPos = uniforms.uPlayerPos;
+      shader.uniforms.uHideRadius = uniforms.uHideRadius;
+      shader.uniforms.uHideHeight = uniforms.uHideHeight;
+      shader.uniforms.uFadeBand = uniforms.uFadeBand;
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+varying vec3 vHybridWorldPos;`
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+vHybridWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform vec3 uPlayerPos;
+uniform float uHideRadius;
+uniform float uHideHeight;
+uniform float uFadeBand;
+varying vec3 vHybridWorldPos;`
+        )
+        .replace(
+          '#include <clipping_planes_fragment>',
+          `#include <clipping_planes_fragment>
+{
+  float dXZ = length(vHybridWorldPos.xz - uPlayerPos.xz);
+  float relY = vHybridWorldPos.y - uPlayerPos.y;
+  float radialKeep = smoothstep(uHideRadius - uFadeBand, uHideRadius, dXZ);
+  float heightKeep = smoothstep(uHideHeight - 1.0, uHideHeight + 1.0, relY);
+  if (max(radialKeep, heightKeep) < 0.35) discard;
+}`
+        );
+    };
+
+    if (origMat && origMat !== mat) {
+      origMat.dispose();
+    }
+    return mat;
   }
 
   private mountTileset(mode: 'buildings' | 'photomesh'): void {
@@ -260,7 +341,15 @@ export class HK3DTilesStreamer {
       },
     } as never);
 
-    // 2. Register KTX2Loader + implicit KTX2 plugin (for F2 photomesh tiles whose images use mimeType="image/ktx2" without KHR_texture_basisu)
+    // 2. Smooth LOD cross-fading to eliminate popping & floating triangle shards
+    tiles.registerPlugin(
+      new TilesFadePlugin({
+        fadeDuration: 260,
+        maximumFadeOutTiles: 48,
+      }) as never
+    );
+
+    // 3. Register KTX2Loader + implicit KTX2 plugin (for F2 photomesh tiles whose images use mimeType="image/ktx2" without KHR_texture_basisu)
     const ktx2 = this.ktx2Loader;
     const implicitKtx2Plugin = (parser: unknown) => {
       const p = parser as {
@@ -299,13 +388,13 @@ export class HK3DTilesStreamer {
       } as never)
     );
 
-    // 3. Exact ECEF -> HK1980 game transform verified on Central Tile_+231_+105_L16_00.b3dm (street level = +4.32m WGS84)
+    // 4. Exact ECEF -> HK1980 game transform (F2 photomesh street level = +4.32m; 3D-BIT00 = +1.9m)
     const groundOffsetY = mode === 'photomesh' ? 4.32 : 1.9;
     tiles.group.matrixAutoUpdate = false;
     tiles.group.matrix.copy(buildEcefToGameMatrix(groundOffsetY));
     tiles.group.updateMatrixWorld(true);
 
-    // 4. Listen for network / API key / CORS failures so UI never hangs indefinitely
+    // 5. Listen for network / API key / CORS failures so UI never hangs indefinitely
     tiles.addEventListener('load-error', (evt: { url?: string; error?: unknown }) => {
       if (this.disposed || this.tiles !== tiles) return;
       this.loadErrorCount++;
@@ -324,7 +413,7 @@ export class HK3DTilesStreamer {
       }
     }, 10000);
 
-    // 5. Material sharpness (anisotropic filtering + crisp mipmaps) & atmospheric fog tuning
+    // 6. Apply unlit MeshBasicMaterial + hybrid ground-discard shader (photomesh) OR crisp architectural white model (buildings)
     const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
     tiles.addEventListener('load-model', (evt: { scene: THREE.Object3D }) => {
       if (this.disposed || this.tiles !== tiles) return;
@@ -333,24 +422,29 @@ export class HK3DTilesStreamer {
           const mesh = obj as THREE.Mesh;
           mesh.castShadow = false;
           mesh.receiveShadow = mode === 'buildings';
-          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-          for (const mat of mats) {
-            if (!mat) continue;
-            if ('fog' in mat) (mat as THREE.MeshStandardMaterial).fog = true;
-            if ('map' in mat && (mat as THREE.MeshBasicMaterial).map) {
-              const map = (mat as THREE.MeshBasicMaterial).map!;
-              map.anisotropy = maxAniso;
-              map.magFilter = THREE.LinearFilter;
-              map.needsUpdate = true;
+          const hasVCol = Boolean(mesh.geometry?.getAttribute('color'));
+
+          if (mode === 'photomesh') {
+            if (Array.isArray(mesh.material)) {
+              mesh.material = mesh.material.map((m) =>
+                this.convertPhotomeshMaterial(m, hasVCol, maxAniso)
+              );
+            } else {
+              mesh.material = this.convertPhotomeshMaterial(mesh.material, hasVCol, maxAniso);
             }
-            if ('color' in mat && mode === 'photomesh') {
-              (mat as THREE.MeshBasicMaterial).color.copy(this.tintColor);
-            }
-            if ((mat as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
-              const std = mat as THREE.MeshStandardMaterial;
-              std.roughness = Math.max(std.roughness ?? 0.8, 0.72);
-              std.metalness = Math.min(std.metalness ?? 0.1, 0.18);
-              std.envMapIntensity = 0.35;
+          } else {
+            // 3D-BIT00 / 3DSD architectural pure-white building models with crisp sunlit shading
+            const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+            for (const mat of mats) {
+              if (!mat) continue;
+              if ('fog' in mat) (mat as THREE.MeshStandardMaterial).fog = true;
+              if ((mat as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+                const std = mat as THREE.MeshStandardMaterial;
+                std.color.set('#e5ebf3');
+                std.roughness = 0.68;
+                std.metalness = 0.12;
+                std.envMapIntensity = 0.65;
+              }
             }
           }
         }
@@ -389,12 +483,19 @@ export class HK3DTilesStreamer {
 
   /**
    * Called once per frame while in the HK/Macau region.
-   * Automatically pauses/hides when crossing HZMB into Macau (x < -31000).
+   * Updates hybrid shader player origin & pauses/hides when crossing HZMB into Macau (x < -31000).
    */
-  update(playerX: number, camera: THREE.Camera, renderer: THREE.WebGLRenderer): void {
+  update(
+    playerX: number,
+    camera: THREE.Camera,
+    renderer: THREE.WebGLRenderer,
+    playerY = 0,
+    playerZ = 0
+  ): void {
     if (this.disposed) return;
     this.camera = camera;
     this.renderer = renderer;
+    this.hybridUniforms.uPlayerPos.value.set(playerX, playerY, playerZ);
 
     const inHongKong = playerX > -31000;
     this.root.visible = inHongKong && this.mode !== 'off';

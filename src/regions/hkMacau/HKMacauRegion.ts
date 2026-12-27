@@ -81,17 +81,16 @@ export class HKMacauRegion implements IRegionDefinition {
     });
     void this.landsdLandmarks.init();
 
-    // 1c. Live Official HKSAR Open3Dhk Full-Territory Photorealistic Cesium 3D Tiles (Google Earth class!)
+    // 1c. Live Official HKSAR Open3Dhk Full-Territory Photorealistic Cesium 3D Tiles (Hybrid Street + Skyline)
     this.hk3dTiles = new HK3DTilesStreamer((live, mode) => {
-      const isPhotoMesh = live && mode === 'photomesh';
-      // In F2 Photomesh mode: hide ALL fake procedural roads/sidewalks/lamps/walls so ONLY real
-      // aerial-scanned streets, buildings, trees & Victoria Peak show — while keeping 100% of
-      // building colliders, real street names & minimap active!
-      this.hkStreamer?.setHideAllVisuals(isPhotoMesh);
+      // Hybrid rendering: in BOTH photomesh & 3D-BIT00 modes, keep crisp procedural roads,
+      // sidewalks, railings, streetlamps, neon signs & 3D street trees visible at ground level,
+      // while hiding only procedural building blocks so real 3D Tiles towers shine!
+      this.hkStreamer?.setHideAllVisuals(false);
       this.hkStreamer?.setSuppressBuildingMeshes(live);
       this.landsdLandmarks?.setVisible(!live);
       if (this.proceduralPropsGroup) {
-        this.proceduralPropsGroup.visible = !isPhotoMesh;
+        this.proceduralPropsGroup.visible = true;
       }
     });
     sceneRoot.add(this.hk3dTiles.root);
@@ -123,8 +122,14 @@ export class HKMacauRegion implements IRegionDefinition {
     this.hk3dTiles?.initRenderer(renderer, camera, quality);
   }
 
-  update3DTiles(playerX: number, camera: THREE.Camera, renderer: THREE.WebGLRenderer): void {
-    this.hk3dTiles?.update(playerX, camera, renderer);
+  update3DTiles(
+    playerX: number,
+    camera: THREE.Camera,
+    renderer: THREE.WebGLRenderer,
+    playerY = 0,
+    playerZ = 0
+  ): void {
+    this.hk3dTiles?.update(playerX, camera, renderer, playerY, playerZ);
   }
 
   set3DTilesMode(mode: HK3DTilesMode): void {

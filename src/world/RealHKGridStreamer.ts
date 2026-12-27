@@ -186,6 +186,8 @@ export class RealHKGridStreamer {
   private poleMat: THREE.MeshStandardMaterial;
   private landMat: THREE.MeshStandardMaterial;
   private neonSignMat: THREE.MeshBasicMaterial;
+  private treeTrunkMat: THREE.MeshStandardMaterial;
+  private treeCrownMat: THREE.MeshStandardMaterial;
   private ownedTextures: THREE.Texture[] = [];
 
   constructor(
@@ -220,7 +222,7 @@ export class RealHKGridStreamer {
       // Preserve crisp photographic facades with realistic glass/concrete roughness balance
       m.metalness = idx === 0 ? 0.34 : idx === 3 ? 0.28 : 0.08;
       m.roughness = idx === 0 ? 0.28 : idx === 3 ? 0.42 : 0.78;
-      m.envMapIntensity = idx === 0 ? 0.75 : 0.42;
+      m.envMapIntensity = idx === 0 ? 0.85 : 0.45;
       m.emissiveIntensity = idx === 0 ? 0.28 : 0.2;
       return m;
     });
@@ -260,12 +262,22 @@ export class RealHKGridStreamer {
     });
     this.landMat = this.createSidewalkPaverMaterial(true);
     // MeshBasicMaterial with vertexColors preserves each neon signboard's true HK cyan/crimson/gold/jade hue
-    // (MeshStandardMaterial emissive does NOT multiply vertexColors, which washed all signs to flat white)
     this.neonSignMat = new THREE.MeshBasicMaterial({
       color: '#ffffff',
       vertexColors: true,
       side: THREE.DoubleSide,
       toneMapped: false,
+    });
+    this.treeTrunkMat = new THREE.MeshStandardMaterial({
+      color: '#5a4636',
+      roughness: 0.92,
+      metalness: 0.02,
+    });
+    this.treeCrownMat = new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      vertexColors: true,
+      roughness: 0.86,
+      metalness: 0.04,
     });
   }
 
@@ -728,6 +740,8 @@ export class RealHKGridStreamer {
     const viaductAcc = createAcc();
     const poleAcc = createAcc();
     const neonAcc = createAcc(true);
+    const treeTrunkAcc = createAcc();
+    const treeCrownAcc = createAcc(true);
 
     // Filter out underground tunnel roads (e.g., Central-Wan Chai Bypass Tunnel) so they never slice across surface streets!
     // Keep cross-harbour sea tunnel corridors (Red/West Tunnel under Victoria Harbour) drivable.
@@ -1060,7 +1074,7 @@ export class RealHKGridStreamer {
           }
         }
 
-        // Overhead Streetlamps — strictly verified clear of EVERY road & junction (ZERO lamps on asphalt!)
+        // Overhead Streetlamps & Lush 3D Street Trees — strictly verified clear of EVERY road & junction
         if (lampBudget > 0 && segLen >= 26 && (road.isHighway || i % 2 === 0)) {
           const midX = (x0 + x1) * 0.5;
           const midZ = (z0 + z1) * 0.5;
@@ -1075,6 +1089,21 @@ export class RealHKGridStreamer {
               const armZ = mz - nz * side * 1.45;
               pushBox(poleAcc, (mx + armX) * 0.5, 0.18 + 7.55, (mz + armZ) * 0.5, 0.16, 0.14, 1.9);
               pushBox(neonAcc, armX, 0.18 + 7.42, armZ, 0.65, 0.16, 0.45, [1.0, 0.88, 0.65]);
+
+              // Plant an urban banyan/ficus street tree 5.5m down the sidewalk (clear of roads)
+              if (!road.isHighway && segLen >= 30 && (rIdx + i) % 2 === 0) {
+                const tx = mx + ux * 5.2;
+                const tz = mz + uz * 5.2;
+                if (isClearOfAllRoads(tx, tz, 1.45)) {
+                  const trunkH = 2.6 + ((rIdx + i) % 3) * 0.45;
+                  pushBox(treeTrunkAcc, tx, 0.18 + trunkH * 0.5, tz, 0.38, trunkH, 0.38);
+                  const shade = 0.82 + ((rIdx * 3 + i) % 4) * 0.06;
+                  const leafCol: [number, number, number] = [0.18 * shade, 0.44 * shade, 0.20 * shade];
+                  const topCol: [number, number, number] = [0.24 * shade, 0.54 * shade, 0.25 * shade];
+                  pushBox(treeCrownAcc, tx, 0.18 + trunkH + 1.0, tz, 3.2, 2.2, 3.2, leafCol);
+                  pushBox(treeCrownAcc, tx + 0.35, 0.18 + trunkH + 2.1, tz - 0.25, 2.3, 1.6, 2.3, topCol);
+                }
+              }
               break;
             }
           }
@@ -1214,8 +1243,9 @@ export class RealHKGridStreamer {
         const nz = -dx / edgeLen;
 
         const base = acc.pos.length / 3;
-        const uRepeat = Math.max(0.5, edgeLen / 18);
-        const vRepeat = Math.max(0.5, h / 26);
+        // 3m-per-floor architectural UV scale (12m = 4 floors per texture tile, integer-rounded for crisp alignment!)
+        const uRepeat = Math.max(1, Math.round(edgeLen / 12));
+        const vRepeat = Math.max(1, Math.round(h / 12));
 
         acc.pos.push(x0, 0, z0, x1, 0, z1, x1, h, z1, x0, h, z0);
         acc.norm.push(nx, 0, nz, nx, 0, nz, nx, 0, nz, nx, 0, nz);
@@ -1229,6 +1259,29 @@ export class RealHKGridStreamer {
         );
         // Outward CCW winding matching outward normal (nx, 0, nz) — fixes inside-out back-face culled facades!
         acc.idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
+
+        // Ground-floor shopfront canopy / arcade awning (騎樓/簷篷) on dense urban streets
+        if (isDenseNeonDistrict && h >= 9 && edgeLen >= 6 && (bi + i) % 3 === 0) {
+          const midX = (x0 + x1) * 0.5;
+          const midZ = (z0 + z1) * 0.5;
+          const awX = midX + nx * 0.65;
+          const awZ = midZ + nz * 0.65;
+          if (isClearOfAllRoads(awX, awZ, 0.35)) {
+            const awB = roofAcc.pos.length / 3;
+            const cx0 = x0 + dx * 0.12 + nx * 0.05;
+            const cz0 = z0 + dz * 0.12 + nz * 0.05;
+            const cx1 = x0 + dx * 0.88 + nx * 0.05;
+            const cz1 = z0 + dz * 0.88 + nz * 0.05;
+            const ox0 = cx0 + nx * 1.35;
+            const oz0 = cz0 + nz * 1.35;
+            const ox1 = cx1 + nx * 1.35;
+            const oz1 = cz1 + nz * 1.35;
+            roofAcc.pos.push(cx0, 3.6, cz0, cx1, 3.6, cz1, ox1, 3.42, oz1, ox0, 3.42, oz0);
+            roofAcc.norm.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
+            roofAcc.uv.push(0, 0, 1, 0, 1, 1, 0, 1);
+            roofAcc.idx.push(awB, awB + 2, awB + 1, awB, awB + 3, awB + 2);
+          }
+        }
 
         // Dense 3D Perpendicular Protruding Hong Kong / Mong Kok Neon Signboards (伸出式立體霓虹招牌)
         const stride = isDenseNeonDistrict ? 4 : 11;
@@ -1275,7 +1328,9 @@ export class RealHKGridStreamer {
         }
       }
 
-      // Roof cap
+      // Roof cap + authentic HK/Macau/TW rooftop mechanical penthouse / water tank
+      const w = b.maxX - b.minX;
+      const d = b.maxZ - b.minZ;
       const contour = ring.map(([x, z]) => new THREE.Vector2(x, z));
       const tris = THREE.ShapeUtils.triangulateShape(contour, []);
       if (tris.length > 0) {
@@ -1288,11 +1343,15 @@ export class RealHKGridStreamer {
         for (const [a, bIdx, c] of tris) {
           roofAcc.idx.push(rBase + a, rBase + c, rBase + bIdx);
         }
+        if (h >= 12 && w >= 9 && d >= 9 && bi % 2 === 0) {
+          const pw = Math.min(7.5, w * 0.36);
+          const pd = Math.min(6.5, d * 0.36);
+          const ph = 2.4 + (bi % 3) * 0.7;
+          pushBox(roofAcc, (b.minX + b.maxX) * 0.5, h + ph * 0.5, (b.minZ + b.maxZ) * 0.5, pw, ph, pd);
+        }
       }
 
       // Collision AABB (skip low walkways/overpasses & giant courtyard bounding boxes so open streets stay passable)
-      const w = b.maxX - b.minX;
-      const d = b.maxZ - b.minZ;
       if (h >= 8 && w >= 4 && d >= 4 && w <= 90 && d <= 90) {
         const pad = Math.min(2.2, Math.min(w, d) * 0.18);
         const cid = `cb_${this.theme}_${key}_${bi}`;
@@ -1334,6 +1393,15 @@ export class RealHKGridStreamer {
     const neonGeo = accToGeometry(neonAcc);
     if (neonGeo) {
       group.add(new THREE.Mesh(neonGeo, this.neonSignMat));
+    }
+
+    const trunkGeo = accToGeometry(treeTrunkAcc);
+    if (trunkGeo) {
+      group.add(new THREE.Mesh(trunkGeo, this.treeTrunkMat));
+    }
+    const crownGeo = accToGeometry(treeCrownAcc);
+    if (crownGeo) {
+      group.add(new THREE.Mesh(crownGeo, this.treeCrownMat));
     }
 
     return {
@@ -1467,6 +1535,8 @@ export class RealHKGridStreamer {
     this.poleMat.dispose();
     this.landMat.dispose();
     this.neonSignMat.dispose();
+    this.treeTrunkMat.dispose();
+    this.treeCrownMat.dispose();
   }
 }
 

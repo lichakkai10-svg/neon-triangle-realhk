@@ -88,6 +88,8 @@ export class GameEngine {
   private lastSceneDrawCalls = 0;
   private minimapTimer = 0;
   private interiorAnchorPos: { x: number; z: number } | null = null;
+  private envKey = '';
+  private envTexture: THREE.Texture | null = null;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -111,21 +113,8 @@ export class GameEngine {
     this.assets = new AssetRegistry();
     void this.assets.init();
 
-    // 2. Build realistic Hong Kong dusk/night PMREM sky environment map (zero screaming pink/cyan walls!)
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const envScene = new THREE.Scene();
-    envScene.background = new THREE.Color('#283446');
-    const addStrip = (x: number, y: number, z: number, sx: number, sy: number, sz: number, col: string) => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), new THREE.MeshBasicMaterial({ color: col }));
-      m.position.set(x, y, z);
-      envScene.add(m);
-    };
-    addStrip(0, 16, 0, 32, 2, 32, '#8fa8c8'); // Soft overcast/dusk sky dome zenith
-    addStrip(20, 4, 0, 2, 10, 28, '#5a6e88'); // Cool harbour mist reflection
-    addStrip(-20, 5, 0, 2, 10, 28, '#c29b78'); // Subtle warm western dusk horizon
-    addStrip(0, -10, 0, 34, 2, 34, '#242b34'); // Ground asphalt bounce
-    this.scene.environment = pmrem.fromScene(envScene, 0.06).texture;
-    pmrem.dispose();
+    // 2. Build dynamic sky/weather PMREM environment map matching current time-of-day & weather
+    this.syncDynamicEnvironmentMap(this.saveState.weather, this.saveState.timeOfDay >= 6.5 && this.saveState.timeOfDay <= 18 ? 0 : 1);
 
     // 3. Instantiate Core Subsystems
     this.collisions = new CollisionWorld();
@@ -165,7 +154,7 @@ export class GameEngine {
     const contactShadowMat = this.textures.createContactShadowMaterial();
     this.vehicles = new VehicleManager(this.scene, this.assets, contactShadowMat);
     this.peds = new PedestrianSystem(this.scene);
-    this.combat = new CombatSystem(this.scene);
+    this.combat = new CombatSystem(this.scene, this.assets);
     this.wanted = new WantedSystem();
     this.economy = new EconomySystem(this.saveState.wallet);
     this.mtr = new MTRSystem();
@@ -290,6 +279,60 @@ export class GameEngine {
     this.cameraCtrl?.resize(window.innerWidth / Math.max(1, window.innerHeight));
   }
 
+  private syncDynamicEnvironmentMap(weather: WeatherMode, nightFactor: number): void {
+    const key =
+      weather === 'typhoon_t8'
+        ? 'typhoon'
+        : weather === 'rain_night' || nightFactor > 0.72
+          ? 'night'
+          : nightFactor > 0.25
+            ? 'dusk'
+            : 'day';
+    if (key === this.envKey) return;
+    this.envKey = key;
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const envScene = new THREE.Scene();
+    const addStrip = (x: number, y: number, z: number, sx: number, sy: number, sz: number, col: string) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), new THREE.MeshBasicMaterial({ color: col }));
+      m.position.set(x, y, z);
+      envScene.add(m);
+    };
+
+    if (key === 'day') {
+      envScene.background = new THREE.Color('#78b8f0');
+      addStrip(0, 16, 0, 34, 2, 34, '#4c94e8');
+      addStrip(20, 5, 0, 2, 12, 30, '#cfe8ff');
+      addStrip(-20, 5, 0, 2, 12, 30, '#dff0ff');
+      addStrip(0, -10, 0, 34, 2, 34, '#4c5664');
+    } else if (key === 'dusk') {
+      envScene.background = new THREE.Color('#38445c');
+      addStrip(0, 16, 0, 32, 2, 32, '#5a78a8');
+      addStrip(20, 4, 0, 2, 10, 28, '#7a8ca8');
+      addStrip(-20, 5, 0, 2, 10, 28, '#e09a68');
+      addStrip(0, -10, 0, 34, 2, 34, '#242b34');
+    } else if (key === 'night') {
+      envScene.background = new THREE.Color('#192230');
+      addStrip(0, 16, 0, 32, 2, 32, '#2a3a54');
+      addStrip(20, 4, 0, 2, 8, 28, '#2898b8');
+      addStrip(-20, 4, 0, 2, 8, 28, '#b8425e');
+      addStrip(0, -10, 0, 34, 2, 34, '#1a2028');
+    } else {
+      envScene.background = new THREE.Color('#1e242c');
+      addStrip(0, 16, 0, 32, 2, 32, '#3a4654');
+      addStrip(20, 4, 0, 2, 10, 28, '#4e5b68');
+      addStrip(0, -10, 0, 34, 2, 34, '#181c22');
+    }
+
+    const nextEnv = pmrem.fromScene(envScene, 0.05).texture;
+    pmrem.dispose();
+    if (this.envTexture) {
+      this.envTexture.dispose();
+    }
+    this.envTexture = nextEnv;
+    this.scene.environment = nextEnv;
+  }
+
   private renderSceneFrame(): number {
     if (this.composer && this.saveState.quality !== 'low') {
       this.composer.render();
@@ -313,12 +356,13 @@ export class GameEngine {
       reg.setStreamQualityRadius(streamRad);
     }
 
-    // Forward WeatherSystem road wetness & building night glow directly into real streamed grids
+    // Forward WeatherSystem road wetness, building night glow & live sky environment map
     this.weather.setEnvironmentTuningListener((roadRoughness, wetReflect, nightFactor) => {
       const cur = this.regions.getActiveRegion();
       if (cur instanceof HKMacauRegion || cur instanceof TaiwanRegion) {
         cur.applyEnvironmentTuning(roadRoughness, wetReflect, nightFactor);
       }
+      this.syncDynamicEnvironmentMap(this.weather.getWeather(), nightFactor);
     });
 
     const qCfg = QUALITY_SETTINGS[q];
@@ -418,7 +462,7 @@ export class GameEngine {
       if (region instanceof HKMacauRegion) {
         region.streamAround(p.x, p.z);
         region.set3DTilesDaylight(day01);
-        region.update3DTiles(p.x, this.cameraCtrl.camera, this.renderer);
+        region.update3DTiles(p.x, this.cameraCtrl.camera, this.renderer, p.y, p.z);
       } else if (region instanceof TaiwanRegion) {
         region.streamAround(p.x, p.z);
       }
@@ -795,7 +839,8 @@ export class GameEngine {
       region.elevation,
       weatherMode,
       weatherProf.pedDensity,
-      marineRad
+      marineRad,
+      region instanceof HKMacauRegion ? (px, pz, ry) => region.samplePhotomeshGroundY(px, pz, ry) : undefined
     );
     if (pedRes.marineDetectedPlayer) {
       this.wanted.setMinimumStars(3);

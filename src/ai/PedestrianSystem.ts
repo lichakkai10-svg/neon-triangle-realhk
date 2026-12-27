@@ -19,6 +19,8 @@ export class PedestrianSystem {
   private group: THREE.Group;
   private bodyInst: THREE.InstancedMesh | null = null;
   private headInst: THREE.InstancedMesh | null = null;
+  private legLInst: THREE.InstancedMesh | null = null;
+  private legRInst: THREE.InstancedMesh | null = null;
   private peds: PedAgent[] = [];
   private marinePoliceBoat: THREE.Group | null = null;
   private marineRadarRing: THREE.Mesh | null = null;
@@ -32,14 +34,26 @@ export class PedestrianSystem {
 
   populate(centerX: number, centerZ: number, maxCount: number, isHKMacau: boolean): void {
     this.clear();
-    const bodyGeo = new THREE.BoxGeometry(0.46, 1.25, 0.28);
-    const headGeo = new THREE.BoxGeometry(0.24, 0.24, 0.24);
-    const bodyMat = new THREE.MeshStandardMaterial({ color: '#465466', roughness: 0.72 });
+    // Sculpted humanoid silhouette (capsule torso, rounded head, articulated legs)
+    const bodyGeo = new THREE.CapsuleGeometry(0.19, 0.44, 4, 8);
+    const headGeo = new THREE.SphereGeometry(0.135, 8, 8);
+    const legGeo = new THREE.CapsuleGeometry(0.075, 0.56, 3, 6);
+    const bodyMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.72, metalness: 0.05 });
     const headMat = new THREE.MeshStandardMaterial({ color: '#d8ad88', roughness: 0.65 });
+    const legMat = new THREE.MeshStandardMaterial({ color: '#242b36', roughness: 0.8 });
 
     this.bodyInst = new THREE.InstancedMesh(bodyGeo, bodyMat, maxCount);
     this.headInst = new THREE.InstancedMesh(headGeo, headMat, maxCount);
-    this.group.add(this.bodyInst, this.headInst);
+    this.legLInst = new THREE.InstancedMesh(legGeo, legMat, maxCount);
+    this.legRInst = new THREE.InstancedMesh(legGeo, legMat, maxCount);
+    this.bodyInst.castShadow = true;
+    this.group.add(this.bodyInst, this.headInst, this.legLInst, this.legRInst);
+
+    const shirtPalette = [
+      '#304156', '#d8dee6', '#222831', '#7d3a3a',
+      '#2f5249', '#615049', '#4a5568', '#c9a66b',
+    ];
+    const tmpCol = new THREE.Color();
 
     for (let i = 0; i < maxCount; i++) {
       const a = Math.random() * Math.PI * 2;
@@ -53,6 +67,11 @@ export class PedestrianSystem {
         panicking: false,
         phase: Math.random() * Math.PI * 2,
       });
+      tmpCol.set(shirtPalette[i % shirtPalette.length]);
+      this.bodyInst.setColorAt(i, tmpCol);
+    }
+    if (this.bodyInst.instanceColor) {
+      this.bodyInst.instanceColor.needsUpdate = true;
     }
 
     if (isHKMacau) {
@@ -120,9 +139,10 @@ export class PedestrianSystem {
     elevation: ElevationField,
     weather: WeatherMode,
     pedDensityRatio: number,
-    marineDetectionRadius: number
+    marineDetectionRadius: number,
+    sampleMeshY?: (x: number, z: number, refY: number) => number | null
   ): { marineDetectedPlayer: boolean } {
-    if (this.bodyInst && this.headInst) {
+    if (this.bodyInst && this.headInst && this.legLInst && this.legRInst) {
       const visibleCount = Math.floor(this.peds.length * pedDensityRatio);
       const dummy = new THREE.Object3D();
 
@@ -134,12 +154,14 @@ export class PedestrianSystem {
           dummy.updateMatrix();
           this.bodyInst.setMatrixAt(i, dummy.matrix);
           this.headInst.setMatrixAt(i, dummy.matrix);
+          this.legLInst.setMatrixAt(i, dummy.matrix);
+          this.legRInst.setMatrixAt(i, dummy.matrix);
           continue;
         }
 
         p.x += p.vx * dt;
         p.z += p.vz * dt;
-        p.phase += dt * (p.panicking ? 11 : 4.5);
+        p.phase += dt * (p.panicking ? 11 : 5.2);
 
         const dist = Math.hypot(p.x - focusPos.x, p.z - focusPos.z);
         const surf = elevation.sample(p.x, p.z, weather);
@@ -150,21 +172,40 @@ export class PedestrianSystem {
           p.panicking = false;
         }
 
-        const groundY = elevation.sample(p.x, p.z, weather).y;
-        const bob = Math.abs(Math.sin(p.phase)) * 0.08;
+        const meshY = dist < 65 && sampleMeshY ? sampleMeshY(p.x, p.z, focusPos.y) : null;
+        const groundY = meshY !== null ? meshY : elevation.sample(p.x, p.z, weather).y;
+        const yaw = Math.atan2(p.vx, p.vz);
+        const bob = Math.abs(Math.sin(p.phase)) * 0.045;
+        const swing = Math.sin(p.phase) * 0.46;
+        const cosY = Math.cos(yaw);
+        const sinY = Math.sin(yaw);
+
         dummy.scale.set(1, 1, 1);
-        dummy.rotation.set(0, Math.atan2(p.vx, p.vz), 0);
-        dummy.position.set(p.x, groundY + 0.85 + bob, p.z);
+        dummy.rotation.set(0, yaw, 0);
+        dummy.position.set(p.x, groundY + 1.12 + bob, p.z);
         dummy.updateMatrix();
         this.bodyInst.setMatrixAt(i, dummy.matrix);
 
-        dummy.position.set(p.x, groundY + 1.66 + bob, p.z);
+        dummy.position.set(p.x, groundY + 1.63 + bob, p.z);
         dummy.updateMatrix();
         this.headInst.setMatrixAt(i, dummy.matrix);
+
+        // Articulated left/right walking legs
+        dummy.rotation.set(swing, yaw, 0, 'YXZ');
+        dummy.position.set(p.x - cosY * 0.1, groundY + 0.38, p.z + sinY * 0.1);
+        dummy.updateMatrix();
+        this.legLInst.setMatrixAt(i, dummy.matrix);
+
+        dummy.rotation.set(-swing, yaw, 0, 'YXZ');
+        dummy.position.set(p.x + cosY * 0.1, groundY + 0.38, p.z - sinY * 0.1);
+        dummy.updateMatrix();
+        this.legRInst.setMatrixAt(i, dummy.matrix);
       }
 
       this.bodyInst.instanceMatrix.needsUpdate = true;
       this.headInst.instanceMatrix.needsUpdate = true;
+      this.legLInst.instanceMatrix.needsUpdate = true;
+      this.legRInst.instanceMatrix.needsUpdate = true;
     }
 
     let marineDetectedPlayer = false;
@@ -198,6 +239,8 @@ export class PedestrianSystem {
     }
     this.bodyInst = null;
     this.headInst = null;
+    this.legLInst = null;
+    this.legRInst = null;
     this.peds = [];
     this.marinePoliceBoat = null;
     this.marineRadarRing = null;
