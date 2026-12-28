@@ -96,6 +96,7 @@ export class GameEngine {
   private tutorialStep: number | null = null;
   private tutorialMoveAccum = 0;
   private photoSpotsFound = new Set<string>();
+  private isLoadingTransition = false;
 
   private static readonly TUTORIAL_STEPS = [
     '第 1 步（上車）：按 F 或點右邊「上落車」登上旁邊嘅夜狼 R34！',
@@ -306,6 +307,9 @@ export class GameEngine {
 
     // Expose read-only diagnostics on window for automated verification
     (window as unknown as Record<string, unknown>).__NEON_TRIANGLE__ = this;
+
+    // Preload initial Central HK buildings & assets behind the Neon Triangle Loading Screen
+    void this.bootInitialScene();
   }
 
   private applyRendererSize(): void {
@@ -422,7 +426,106 @@ export class GameEngine {
     this.combat.clearHostiles();
   }
 
+  private async bootInitialScene(): Promise<void> {
+    this.isLoadingTransition = true;
+    const p = this.protagonists.getActive();
+    const isTaiwan = p.regionId === 'taiwan';
+    const isMacau = !isTaiwan && p.x < -28000;
+    const welcome = isTaiwan
+      ? '--- WELCOME TO TAIWAN ---'
+      : isMacau
+        ? '--- WELCOME TO MACAU ---'
+        : '--- WELCOME TO HONG KONG ---';
+    this.hud.showLoadingScreen({
+      welcome,
+      status: '正在初始化 3D 引擎與霓虹雨夜材質…',
+      progress: 0.14,
+    });
+
+    await Promise.race([
+      this.assets.init(),
+      new Promise<void>((resolve) => setTimeout(resolve, 1200)),
+    ]);
+
+    const reg = this.regions.getActiveRegion();
+    const targetX = reg instanceof HKMacauRegion ? 242 : p.x;
+    const targetZ = reg instanceof HKMacauRegion ? 29 : p.z;
+    if (reg instanceof HKMacauRegion || reg instanceof TaiwanRegion) {
+      await reg.preloadArea(
+        targetX,
+        targetZ,
+        (loaded, total) => {
+          const frac = 0.22 + (loaded / Math.max(1, total)) * 0.72;
+          this.hud.updateLoadingProgress(
+            frac,
+            `正在載入實景建築與街道（${loaded}/${total} 區塊）…`
+          );
+        },
+        6500
+      );
+    }
+
+    this.hud.updateLoadingProgress(0.98, '正在預熱夜景燈光與水面反光…');
+    this.cameraCtrl.update(0.016, { x: targetX, y: 18, z: targetZ + 16, yaw: 0, mode: 'menu' });
+    this.renderSceneFrame();
+    this.isLoadingTransition = false;
+    this.hud.hideLoadingScreen();
+  }
+
+  private async preloadAreaWithLoadingScreen(
+    x: number,
+    z: number,
+    regionId: 'hk-macau' | 'taiwan',
+    statusLabel: string,
+    minDisplayMs = 260
+  ): Promise<void> {
+    this.isLoadingTransition = true;
+    const startedAt = performance.now();
+    const isMacau = regionId === 'hk-macau' && x < -28000;
+    const welcome =
+      regionId === 'taiwan'
+        ? '--- WELCOME TO TAIWAN ---'
+        : isMacau
+          ? '--- WELCOME TO MACAU ---'
+          : '--- WELCOME TO HONG KONG ---';
+    this.hud.showLoadingScreen({
+      welcome,
+      status: statusLabel,
+      progress: 0.16,
+    });
+
+    const reg = this.regions.getActiveRegion();
+    if (reg instanceof HKMacauRegion || reg instanceof TaiwanRegion) {
+      await reg.preloadArea(
+        x,
+        z,
+        (loaded, total) => {
+          const frac = 0.2 + (loaded / Math.max(1, total)) * 0.74;
+          this.hud.updateLoadingProgress(
+            frac,
+            `${statusLabel}（${loaded}/${total} 區塊）`
+          );
+        },
+        6500
+      );
+    }
+
+    this.hud.updateLoadingProgress(0.98, '實景建築已就緒，正在進入街頭…');
+    this.renderSceneFrame();
+    const elapsed = performance.now() - startedAt;
+    if (elapsed < minDisplayMs) {
+      await new Promise<void>((resolve) => setTimeout(resolve, minDisplayMs - elapsed));
+    }
+    this.isLoadingTransition = false;
+    this.hud.hideLoadingScreen();
+  }
+
   private beginPlay(startPrologue: boolean, resumeSaved: boolean): void {
+    if (this.isLoadingTransition) return;
+    void this.beginPlayAsync(startPrologue, resumeSaved);
+  }
+
+  private async beginPlayAsync(startPrologue: boolean, resumeSaved: boolean): Promise<void> {
     this.audio.unlock();
     this.inMenu = false;
     this.hud.hideMenuAndShowHUD();
@@ -454,6 +557,10 @@ export class GameEngine {
       this.launchMission('s1_berth8_prologue', true);
     } else {
       const p = this.protagonists.getActive();
+      const locLabel = resumeSaved
+        ? `正在載入上次存檔位置（${this.lastKnownLocationLabel}）…`
+        : '正在載入中環微雨夜景實景建築…';
+      await this.preloadAreaWithLoadingScreen(p.x, p.z, p.regionId, locLabel, 280);
       this.cameraCtrl.snapTo({ x: p.x, y: p.y, z: p.z, yaw: p.yaw, mode: 'onFoot' });
       if (!this.saveState.tutorialCompleted) {
         this.startTutorial();
@@ -549,7 +656,7 @@ export class GameEngine {
       return;
     }
 
-    const modalOpen = this.hud.isModalOpen();
+    const modalOpen = this.hud.isModalOpen() || this.isLoadingTransition;
 
     // Stream real 1:1 open-data spatial chunks ONLY while outdoors (prevents interior (0,3.2) from unloading Kwai Chung!)
     if (!this.interiors.isInside() && !modalOpen) {
@@ -1564,6 +1671,7 @@ export class GameEngine {
   }
 
   private travelMTR(stationId: string): void {
+    if (this.isLoadingTransition) return;
     if (stationId.startsWith('tw_hsr_')) {
       const cid = stationId.replace('tw_hsr_', '');
       const city = TAIWAN_SEVEN_CITIES.find((c) => c.id === cid);
@@ -1578,10 +1686,18 @@ export class GameEngine {
       p.x = city.spawnX;
       p.y = 0;
       p.z = city.spawnZ;
-      this.cameraCtrl.snapTo({ x: p.x, y: p.y, z: p.z, yaw: p.yaw, mode: 'onFoot' });
-      this.audio.playChime(740, 0.22);
-      this.hud.showToast(`高鐵直達【${city.nameZh}】實景街區（扣 NT$250）`, 3.5);
-      this.persistSave();
+      void this.preloadAreaWithLoadingScreen(
+        p.x,
+        p.z,
+        p.regionId,
+        `正在載入【${city.nameZh}】實景建築…`,
+        220
+      ).then(() => {
+        this.cameraCtrl.snapTo({ x: p.x, y: p.y, z: p.z, yaw: p.yaw, mode: 'onFoot' });
+        this.audio.playChime(740, 0.22);
+        this.hud.showToast(`高鐵直達【${city.nameZh}】實景街區（扣 NT$250）`, 3.5);
+        this.persistSave();
+      });
       return;
     }
 
@@ -1600,10 +1716,18 @@ export class GameEngine {
     if (this.wanted.getStars() <= 2) {
       this.wanted.clearAll(false);
     }
-    this.cameraCtrl.snapTo({ x: p.x, y: p.y, z: p.z, yaw: p.yaw, mode: 'onFoot' });
-    this.audio.playChime(700, 0.22);
-    this.hud.showToast(`已乘港鐵抵達【${st.nameZh}站】（扣 HK$${st.fareHKD}）`, 3.5);
-    this.persistSave();
+    void this.preloadAreaWithLoadingScreen(
+      p.x,
+      p.z,
+      p.regionId,
+      `正在前往港鐵【${st.nameZh}站】實景街區…`,
+      220
+    ).then(() => {
+      this.cameraCtrl.snapTo({ x: p.x, y: p.y, z: p.z, yaw: p.yaw, mode: 'onFoot' });
+      this.audio.playChime(700, 0.22);
+      this.hud.showToast(`已乘港鐵抵達【${st.nameZh}站】（扣 HK$${st.fareHKD}）`, 3.5);
+      this.persistSave();
+    });
   }
 
   private escapeViaMTRTunnel(): void {
@@ -1621,47 +1745,67 @@ export class GameEngine {
 
     const p = this.protagonists.getActive();
     if (runtime.spec.protagonist !== 'any' && p.id !== runtime.spec.protagonist) {
-      this.handleSwitchProtagonist(runtime.spec.protagonist);
+      this.handleSwitchProtagonist(runtime.spec.protagonist, true);
     }
 
     const activeP = this.protagonists.getActive();
+    const finishMissionSetup = () => {
+      if (teleportToStart) {
+        this.cameraCtrl.snapTo({
+          x: activeP.x,
+          y: activeP.y,
+          z: activeP.z,
+          yaw: activeP.yaw,
+          mode: 'onFoot',
+        });
+      }
+
+      if (missionId === 's1_berth8_prologue') {
+        this.combat.spawnHostiles([
+          { id: 'b8_1', nameZh: '軍規伏擊槍手甲', x: -3366, y: 0, z: -6840, hp: 75 },
+          { id: 'b8_2', nameZh: '軍規伏擊槍手乙', x: -3354, y: 0, z: -6836, hp: 75 },
+          { id: 'b8_3', nameZh: '東星頭目護衛', x: -3348, y: 0, z: -6844, hp: 90 },
+        ]);
+        this.hud.showToast('【S1 序章】葵涌第 8 泊位爆發伏擊！清場後即跳上旁邊「夜狼 R34」衝過紅隧！', 6);
+      } else if (missionId === 'tw_wentao_range') {
+        this.combat.spawnHostiles([
+          { id: 'tw_t1', nameZh: '戰術標靶 1', x: 96, y: 20, z: -452, hp: 50, isTargetDummy: true },
+          { id: 'tw_t2', nameZh: '戰術標靶 2', x: 103, y: 20, z: -456, hp: 50, isTargetDummy: true },
+          { id: 'tw_t3', nameZh: '戰術標靶 3', x: 110, y: 20, z: -460, hp: 50, isTargetDummy: true },
+          { id: 'tw_t4', nameZh: '戰術標靶 4', x: 117, y: 20, z: -456, hp: 50, isTargetDummy: true },
+          { id: 'tw_t5', nameZh: '戰術標靶 5', x: 124, y: 20, z: -452, hp: 50, isTargetDummy: true },
+        ]);
+        this.hud.showToast('陽明山靶場啟動！按 Q 開【戰術清算】用消音 USP 連爆 5 個標靶！', 5);
+      } else if (missionId === 'hk_mk_intercept') {
+        this.combat.spawnHostiles([
+          { id: 'mk_1', nameZh: '旺角收數打手甲', x: 1188, y: 0, z: -4346, hp: 70 },
+          { id: 'mk_2', nameZh: '旺角收數打手乙', x: 1196, y: 0, z: -4352, hp: 75 },
+          { id: 'mk_3', nameZh: '收數堂口頭目', x: 1192, y: 0, z: -4358, hp: 95 },
+        ]);
+        this.hud.showToast('【街頭追截】旺角道霓虹街區發現 3 名收數打手！清場即可奪回 HK$2,800！', 5.5);
+      } else {
+        this.hud.showToast(`已啟動【${runtime.spec.titleZh}】！跟隨雷達金色光標行動。`, 4.5);
+      }
+    };
+
     if (teleportToStart) {
       this.activeVehicle = null;
       activeP.x = runtime.spec.startPos.x;
       activeP.y = runtime.spec.startPos.y;
       activeP.z = runtime.spec.startPos.z;
-      this.cameraCtrl.snapTo({ x: activeP.x, y: activeP.y, z: activeP.z, yaw: activeP.yaw, mode: 'onFoot' });
-    }
-
-    if (missionId === 's1_berth8_prologue') {
-      this.combat.spawnHostiles([
-        { id: 'b8_1', nameZh: '軍規伏擊槍手甲', x: -3366, y: 0, z: -6840, hp: 75 },
-        { id: 'b8_2', nameZh: '軍規伏擊槍手乙', x: -3354, y: 0, z: -6836, hp: 75 },
-        { id: 'b8_3', nameZh: '東星頭目護衛', x: -3348, y: 0, z: -6844, hp: 90 },
-      ]);
-      this.hud.showToast('【S1 序章】葵涌第 8 泊位爆發伏擊！清場後即跳上旁邊「夜狼 R34」衝過紅隧！', 6);
-    } else if (missionId === 'tw_wentao_range') {
-      this.combat.spawnHostiles([
-        { id: 'tw_t1', nameZh: '戰術標靶 1', x: 96, y: 20, z: -452, hp: 50, isTargetDummy: true },
-        { id: 'tw_t2', nameZh: '戰術標靶 2', x: 103, y: 20, z: -456, hp: 50, isTargetDummy: true },
-        { id: 'tw_t3', nameZh: '戰術標靶 3', x: 110, y: 20, z: -460, hp: 50, isTargetDummy: true },
-        { id: 'tw_t4', nameZh: '戰術標靶 4', x: 117, y: 20, z: -456, hp: 50, isTargetDummy: true },
-        { id: 'tw_t5', nameZh: '戰術標靶 5', x: 124, y: 20, z: -452, hp: 50, isTargetDummy: true },
-      ]);
-      this.hud.showToast('陽明山靶場啟動！按 Q 開【戰術清算】用消音 USP 連爆 5 個標靶！', 5);
-    } else if (missionId === 'hk_mk_intercept') {
-      this.combat.spawnHostiles([
-        { id: 'mk_1', nameZh: '旺角收數打手甲', x: 1188, y: 0, z: -4346, hp: 70 },
-        { id: 'mk_2', nameZh: '旺角收數打手乙', x: 1196, y: 0, z: -4352, hp: 75 },
-        { id: 'mk_3', nameZh: '收數堂口頭目', x: 1192, y: 0, z: -4358, hp: 95 },
-      ]);
-      this.hud.showToast('【街頭追截】旺角道霓虹街區發現 3 名收數打手！清場即可奪回 HK$2,800！', 5.5);
+      void this.preloadAreaWithLoadingScreen(
+        activeP.x,
+        activeP.z,
+        activeP.regionId,
+        `正在載入【${runtime.spec.locationZh}】實景建築…`,
+        260
+      ).then(finishMissionSetup);
     } else {
-      this.hud.showToast(`已啟動【${runtime.spec.titleZh}】！跟隨雷達金色光標行動。`, 4.5);
+      finishMissionSetup();
     }
   }
 
-  private handleSwitchProtagonist(targetId: ProtagonistId): void {
+  private handleSwitchProtagonist(targetId: ProtagonistId, skipPreloadScreen = false): void {
     if (this.interiors.isInside()) {
       const ret = this.interiors.exit();
       this.regions.setExteriorVisible(true);
@@ -1687,17 +1831,38 @@ export class GameEngine {
       this.loadRegionForProtagonist(sw.next);
     }
 
-    this.cameraCtrl.triggerSwitchZoom(
-      fromPos,
-      new THREE.Vector3(sw.next.x, sw.next.y, sw.next.z)
-    );
-    this.audio.playChime(620, 0.16);
-    this.hud.showToast(
-      `已切換至【${sw.next.nameZh}（${sw.next.titleZh}）】・專屬特技：【${sw.next.abilityNameZh}】`,
-      4
-    );
-    this.advanceTutorialIfStep(2);
-    this.persistSave();
+    const finishSwitch = () => {
+      this.cameraCtrl.triggerSwitchZoom(
+        fromPos,
+        new THREE.Vector3(sw.next.x, sw.next.y, sw.next.z)
+      );
+      this.audio.playChime(620, 0.16);
+      this.hud.showToast(
+        `已切換至【${sw.next.nameZh}（${sw.next.titleZh}）】・專屬特技：【${sw.next.abilityNameZh}】`,
+        4
+      );
+      this.advanceTutorialIfStep(2);
+      this.persistSave();
+    };
+
+    const jumpDist = Math.hypot(sw.next.x - fromPos.x, sw.next.z - fromPos.z);
+    if (!skipPreloadScreen && (sw.regionChanged || jumpDist > 380)) {
+      const destLabel =
+        sw.next.regionId === 'taiwan'
+          ? '正在飛往台灣・台北市實景街區…'
+          : sw.next.x < -28000
+            ? '正在前往澳門半島實景街區…'
+            : '正在返回香港實景街區…';
+      void this.preloadAreaWithLoadingScreen(
+        sw.next.x,
+        sw.next.z,
+        sw.next.regionId,
+        destLabel,
+        240
+      ).then(finishSwitch);
+    } else {
+      finishSwitch();
+    }
   }
 
   private handlePlayerWasted(): void {

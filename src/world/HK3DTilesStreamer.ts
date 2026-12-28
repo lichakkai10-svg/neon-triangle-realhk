@@ -498,7 +498,8 @@ float hkHash21(vec2 p) {
 
       this.loadedModelCount++;
       this.clearConnectTimeout();
-      if (!this.liveReported) {
+      // Keep crisp local procedural buildings visible until enough real 3D Tiles cover the view (no empty street flash!)
+      if (!this.liveReported && this.loadedModelCount >= 8) {
         this.reportLive(true);
       }
     });

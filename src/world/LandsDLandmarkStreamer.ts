@@ -44,28 +44,43 @@ export class LandsDLandmarkStreamer {
   private loader = new GLTFLoader();
 
   private entries: LandsDLandmarkEntry[] = [];
-  private loaded = new Map<string, { group: THREE.Group; colliderId: string }>();
+  private loaded = new Map<string, { entry: LandsDLandmarkEntry; group: THREE.Group; colliderId: string }>();
   private inflight = new Set<string>();
   private disposed = false;
 
   private lastCheckX = Number.NaN;
   private lastCheckZ = Number.NaN;
   private maxRadius = 760;
-  private maxConcurrentLoaded = 42;
-  private onManifestReady?: (boxes: FootprintRect[]) => void;
+  private maxConcurrentLoaded = 6;
+  private onLoadedBoxesChanged?: (boxes: FootprintRect[]) => void;
 
   constructor(
     parentGroup: THREE.Group,
     collisions: CollisionWorld,
-    onManifestReady?: (boxes: FootprintRect[]) => void
+    onLoadedBoxesChanged?: (boxes: FootprintRect[]) => void
   ) {
     this.parentGroup = parentGroup;
     this.collisions = collisions;
-    this.onManifestReady = onManifestReady;
+    this.onLoadedBoxesChanged = onLoadedBoxesChanged;
 
     this.root = new THREE.Group();
     this.root.name = 'LandsDPhotoTextured3DRoot';
     this.parentGroup.add(this.root);
+  }
+
+  private emitLoadedExclusionRects(): void {
+    if (!this.onLoadedBoxesChanged) return;
+    const boxes: FootprintRect[] = [];
+    for (const rec of this.loaded.values()) {
+      const e = rec.entry;
+      boxes.push({
+        minX: e.minX - 2.0,
+        maxX: e.maxX + 2.0,
+        minZ: e.minZ - 2.0,
+        maxZ: e.maxZ + 2.0,
+      });
+    }
+    this.onLoadedBoxesChanged(boxes);
   }
 
   async init(): Promise<void> {
@@ -77,17 +92,6 @@ export class LandsDLandmarkStreamer {
       this.entries = (data.landmarks ?? []).filter((e) => e.height >= 18);
       this.lastCheckX = Number.NaN;
       this.lastCheckZ = Number.NaN;
-
-      if (this.onManifestReady && this.entries.length > 0) {
-        this.onManifestReady(
-          this.entries.map((e) => ({
-            minX: e.minX - 2.0,
-            maxX: e.maxX + 2.0,
-            minZ: e.minZ - 2.0,
-            maxZ: e.maxZ + 2.0,
-          }))
-        );
-      }
     } catch {
       // Safe fallback in headless unit tests
     }
@@ -96,6 +100,15 @@ export class LandsDLandmarkStreamer {
   setQualityCap(maxCount: number): void {
     this.maxConcurrentLoaded = Math.max(0, Math.min(24, maxCount));
     this.lastCheckX = Number.NaN;
+    if (this.maxConcurrentLoaded === 0 && this.loaded.size > 0) {
+      for (const rec of this.loaded.values()) {
+        this.root.remove(rec.group);
+        AssetRegistry.disposeObject3D(rec.group);
+        this.collisions.removeBox(rec.colliderId);
+      }
+      this.loaded.clear();
+      this.emitLoadedExclusionRects();
+    }
   }
 
   setVisible(visible: boolean): void {
@@ -132,13 +145,18 @@ export class LandsDLandmarkStreamer {
     }
 
     // Dispose distant LandsD models cleanly
+    let removedAny = false;
     for (const [id, rec] of this.loaded.entries()) {
       if (!wanted.has(id)) {
         this.root.remove(rec.group);
         AssetRegistry.disposeObject3D(rec.group);
         this.collisions.removeBox(rec.colliderId);
         this.loaded.delete(id);
+        removedAny = true;
       }
+    }
+    if (removedAny) {
+      this.emitLoadedExclusionRects();
     }
 
     // Stream missing real photo-textured GLB buildings
@@ -155,7 +173,7 @@ export class LandsDLandmarkStreamer {
       entry.url,
       (gltf) => {
         this.inflight.delete(entry.id);
-        if (this.disposed) {
+        if (this.disposed || this.maxConcurrentLoaded === 0) {
           AssetRegistry.disposeObject3D(gltf.scene);
           return;
         }
@@ -213,7 +231,8 @@ export class LandsDLandmarkStreamer {
             tag: 'building',
           });
         }
-        this.loaded.set(entry.id, { group: grp, colliderId });
+        this.loaded.set(entry.id, { entry, group: grp, colliderId });
+        this.emitLoadedExclusionRects();
       },
       undefined,
       () => {

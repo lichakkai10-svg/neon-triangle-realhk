@@ -168,6 +168,19 @@ export class TaiwanRegion implements IRegionDefinition {
     this.twStreamer?.update(playerX, playerZ);
   }
 
+  async preloadArea(
+    playerX: number,
+    playerZ: number,
+    onProgress?: (loaded: number, total: number) => void,
+    timeoutMs = 6500
+  ): Promise<void> {
+    if (!this.twStreamer) {
+      onProgress?.(1, 1);
+      return;
+    }
+    await this.twStreamer.preloadArea(playerX, playerZ, onProgress, timeoutMs);
+  }
+
   setStreamQualityRadius(radius: number, quality?: import('../../core/types').QualityPreset): void {
     this.twStreamer?.setStreamRadius(radius);
     if (quality) {

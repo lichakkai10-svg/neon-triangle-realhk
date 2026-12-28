@@ -159,6 +159,8 @@ export class RealHKGridStreamer {
   private availableChunks = new Set<string>();
   private loaded = new Map<string, LoadedChunk>();
   private inflight = new Set<string>();
+  private inflightPromises = new Map<string, Promise<void>>();
+  private initPromise: Promise<void> | null = null;
   private disposed = false;
 
   private lastPlayerCX = Number.NaN;
@@ -790,18 +792,96 @@ varying vec2 vAtlasUv;`
   }
 
   async init(): Promise<void> {
-    try {
-      const resp = await fetch(`${this.baseUrl}/manifest.json`);
-      if (!resp.ok) return;
-      const data = (await resp.json()) as GridManifest;
-      if (this.disposed) return;
-      this.manifest = data;
-      this.availableChunks = new Set(data.chunks);
-      this.lastPlayerCX = Number.NaN;
-      this.lastPlayerCZ = Number.NaN;
-    } catch {
-      // Safe fallback in unit-test or offline mode
+    if (this.manifest) return;
+    if (this.initPromise) return this.initPromise;
+    this.initPromise = (async () => {
+      try {
+        const resp = await fetch(`${this.baseUrl}/manifest.json`);
+        if (!resp.ok) return;
+        const data = (await resp.json()) as GridManifest;
+        if (this.disposed) return;
+        this.manifest = data;
+        this.availableChunks = new Set(data.chunks);
+        this.lastPlayerCX = Number.NaN;
+        this.lastPlayerCZ = Number.NaN;
+      } catch {
+        // Safe fallback in unit-test or offline mode
+      }
+    })();
+    return this.initPromise;
+  }
+
+  /**
+   * Awaits manifest + all surrounding city chunks within `streamRadius` of (playerX, playerZ)
+   * so buildings, roads, and neon props are fully built before hiding the Loading Screen.
+   */
+  async preloadArea(
+    playerX: number,
+    playerZ: number,
+    onProgress?: (loaded: number, total: number) => void,
+    timeoutMs = 6500
+  ): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    const waitInit = Promise.race([
+      this.init(),
+      new Promise<void>((resolve) => setTimeout(resolve, Math.min(3500, timeoutMs))),
+    ]);
+    await waitInit;
+    if (!this.manifest || this.disposed) {
+      onProgress?.(1, 1);
+      return;
     }
+
+    // Force a fresh streaming pass around target coordinates
+    this.lastPlayerCX = Number.NaN;
+    this.lastPlayerCZ = Number.NaN;
+    this.update(playerX, playerZ);
+
+    const cs = this.manifest.chunkSize;
+    const cx = Math.floor(playerX / cs);
+    const cz = Math.floor(playerZ / cs);
+    const r = this.streamRadius;
+
+    const neededKeys: string[] = [];
+    for (let dx = -r; dx <= r; dx++) {
+      for (let dz = -r; dz <= r; dz++) {
+        const key = `${cx + dx}_${cz + dz}`;
+        if (this.availableChunks.has(key)) {
+          neededKeys.push(key);
+        }
+      }
+    }
+
+    const total = Math.max(1, neededKeys.length);
+    let done = 0;
+    const pending: Promise<void>[] = [];
+
+    for (const key of neededKeys) {
+      if (this.loaded.has(key)) {
+        done++;
+      } else {
+        const p = this.inflightPromises.get(key);
+        if (p) {
+          pending.push(
+            p.finally(() => {
+              done++;
+              onProgress?.(Math.min(done, total), total);
+            })
+          );
+        } else {
+          done++;
+        }
+      }
+    }
+
+    onProgress?.(Math.min(done, total), total);
+    if (pending.length === 0) return;
+
+    const remainingMs = Math.max(250, deadline - Date.now());
+    await Promise.race([
+      Promise.allSettled(pending),
+      new Promise<void>((resolve) => setTimeout(resolve, remainingMs)),
+    ]);
   }
 
   setStreamRadius(radius: number): void {
@@ -890,34 +970,43 @@ varying vec2 vAtlasUv;`
     }
   }
 
-  private async loadChunk(cx: number, cz: number, key: string): Promise<void> {
+  private loadChunk(cx: number, cz: number, key: string): Promise<void> {
+    const existing = this.inflightPromises.get(key);
+    if (existing) return existing;
+
     this.inflight.add(key);
-    try {
-      const resp = await fetch(`${this.baseUrl}/c_${cx}_${cz}.bin`);
-      if (!resp.ok) return;
-      const buf = await resp.arrayBuffer();
-      if (this.disposed) return;
+    const task = (async () => {
+      try {
+        const resp = await fetch(`${this.baseUrl}/c_${cx}_${cz}.bin`);
+        if (!resp.ok) return;
+        const buf = await resp.arrayBuffer();
+        if (this.disposed) return;
 
-      if (
-        !Number.isNaN(this.lastPlayerCX) &&
-        (Math.abs(cx - this.lastPlayerCX) > this.streamRadius + 1 ||
-          Math.abs(cz - this.lastPlayerCZ) > this.streamRadius + 1)
-      ) {
-        return;
+        if (
+          !Number.isNaN(this.lastPlayerCX) &&
+          (Math.abs(cx - this.lastPlayerCX) > this.streamRadius + 1 ||
+            Math.abs(cz - this.lastPlayerCZ) > this.streamRadius + 1)
+        ) {
+          return;
+        }
+
+        const parsed = this.parseChunkBinary(buf);
+        if (!parsed) return;
+
+        const chunk = this.buildChunkScene(parsed, key);
+        this.root.add(chunk.group);
+        this.loaded.set(key, chunk);
+        this.rebuildInstancedProps();
+      } catch {
+        // Ignore transient network errors
+      } finally {
+        this.inflight.delete(key);
+        this.inflightPromises.delete(key);
       }
+    })();
 
-      const parsed = this.parseChunkBinary(buf);
-      if (!parsed) return;
-
-      const chunk = this.buildChunkScene(parsed, key);
-      this.root.add(chunk.group);
-      this.loaded.set(key, chunk);
-      this.rebuildInstancedProps();
-    } catch {
-      // Ignore transient network errors
-    } finally {
-      this.inflight.delete(key);
-    }
+    this.inflightPromises.set(key, task);
+    return task;
   }
 
   private parseChunkBinary(buf: ArrayBuffer): ParsedChunkData | null {

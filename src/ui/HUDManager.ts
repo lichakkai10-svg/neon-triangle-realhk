@@ -69,8 +69,24 @@ export class HUDManager {
   private lastActiveProtagId: ProtagonistId | '' = '';
   private protagTabButtons: HTMLButtonElement[] = [];
   private rotateDismissed = false;
+  private loadingHideTimer: ReturnType<typeof setTimeout> | null = null;
+  private loadingTipIdx = 0;
+
+  private static readonly LOADING_TIPS = [
+    'TIP：探索港・澳・台三地實景街區，按 F 上落車・R 切換香港電台・1/2/3 即時切換主角。',
+    'TIP：香港同澳門靠左行駛，飛去台灣後自動切換靠右行駛！',
+    'TIP：雨夜路面抓地力較低，善用阿傑【極速專注】可完美甩尾過彎。',
+    'TIP：通緝星數太高？搭港鐵維修隧道、電車叮叮、天星小輪或者車房噴漆都可以消星！',
+    'TIP：中環、維港、旺角、澳門大三巴同台北信義區都有粉紅霓虹打卡點等你發掘。',
+  ] as const;
 
   // Cached DOM references
+  private elLoadingScreen = document.getElementById('loading-screen');
+  private elLoadingWelcome = document.getElementById('loading-welcome');
+  private elLoadingStatus = document.getElementById('loading-status');
+  private elLoadingBarFill = document.getElementById('loading-bar-fill');
+  private elLoadingPct = document.getElementById('loading-pct');
+  private elLoadingTip = document.getElementById('loading-tip');
   private elMenu = document.getElementById('main-menu')!;
   private elHud = document.getElementById('hud-layer')!;
   private elTouch = document.getElementById('touch-layer')!;
@@ -166,6 +182,51 @@ export class HUDManager {
     this.bindTouchJoystick();
     this.setupOrientationPrompt();
     this.syncTouchVisibility();
+  }
+
+  showLoadingScreen(opts?: { welcome?: string; status?: string; progress?: number }): void {
+    if (!this.elLoadingScreen) return;
+    if (this.loadingHideTimer !== null) {
+      clearTimeout(this.loadingHideTimer);
+      this.loadingHideTimer = null;
+    }
+    this.elLoadingScreen.classList.remove('hidden', 'fade-out');
+    if (opts?.welcome && this.elLoadingWelcome) {
+      this.elLoadingWelcome.textContent = opts.welcome;
+    }
+    if (this.elLoadingTip) {
+      this.elLoadingTip.textContent =
+        HUDManager.LOADING_TIPS[this.loadingTipIdx % HUDManager.LOADING_TIPS.length];
+      this.loadingTipIdx++;
+    }
+    this.updateLoadingProgress(opts?.progress ?? 0.1, opts?.status ?? '正在載入實景建築與街道…');
+  }
+
+  updateLoadingProgress(progress01: number, status?: string): void {
+    const pct = Math.max(0, Math.min(100, Math.round(progress01 * 100)));
+    if (this.elLoadingBarFill) {
+      this.elLoadingBarFill.style.width = `${pct}%`;
+    }
+    if (this.elLoadingPct) {
+      this.elLoadingPct.textContent = `${pct}%`;
+    }
+    if (status && this.elLoadingStatus) {
+      this.elLoadingStatus.textContent = status;
+    }
+  }
+
+  hideLoadingScreen(): void {
+    if (!this.elLoadingScreen || this.elLoadingScreen.classList.contains('hidden')) return;
+    this.updateLoadingProgress(1, '載入完成！');
+    this.elLoadingScreen.classList.add('fade-out');
+    if (this.loadingHideTimer !== null) {
+      clearTimeout(this.loadingHideTimer);
+    }
+    this.loadingHideTimer = setTimeout(() => {
+      this.elLoadingScreen?.classList.add('hidden');
+      this.elLoadingScreen?.classList.remove('fade-out');
+      this.loadingHideTimer = null;
+    }, 440);
   }
 
   updateContinueSummary(

@@ -211,6 +211,27 @@ export class HKMacauRegion implements IRegionDefinition {
     }
   }
 
+  async preloadArea(
+    playerX: number,
+    playerZ: number,
+    onProgress?: (loaded: number, total: number) => void,
+    timeoutMs = 6500
+  ): Promise<void> {
+    const inMacauArea = playerX < MACAU_OFFSET_X + 3600;
+    if (this.macauGroup) {
+      this.macauGroup.visible = inMacauArea;
+    }
+    const streamer = inMacauArea ? this.macauStreamer : this.hkStreamer;
+    if (!streamer) {
+      onProgress?.(1, 1);
+      return;
+    }
+    await streamer.preloadArea(playerX, playerZ, onProgress, timeoutMs);
+    if (!inMacauArea && !this.hk3dTiles?.isLive()) {
+      this.landsdLandmarks?.update(playerX, playerZ);
+    }
+  }
+
   setStreamQualityRadius(radius: number, quality?: QualityPreset): void {
     this.hkStreamer?.setStreamRadius(radius);
     this.macauStreamer?.setStreamRadius(radius);
