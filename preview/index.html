@@ -24,9 +24,9 @@
       href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;600;700;900&display=swap"
       rel="stylesheet"
     />
-    <script type="module" crossorigin src="./assets/index-DlrGAnUG.js"></script>
-    <link rel="modulepreload" crossorigin href="./assets/three-p5c72ow4.js">
-    <link rel="stylesheet" crossorigin href="./assets/index-C9hf3qdH.css">
+    <script type="module" crossorigin src="./assets/index-CnRTfJTs.js"></script>
+    <link rel="modulepreload" crossorigin href="./assets/three-DozqMjTP.js">
+    <link rel="stylesheet" crossorigin href="./assets/index-BGkkOMP7.css">
   </head>
   <body>
     <canvas id="game-canvas" aria-label="霓虹三角 3D 畫面"></canvas>
@@ -300,19 +300,9 @@
         </div>
       </div>
 
-      <!-- Center Bottom: Contextual Yellow Prompt -->
-      <div id="interact-prompt" class="interact-prompt hidden"></div>
-
-      <!-- Bottom Right: Speedometer / Fuel / NOS / Weapon / Radio Ticker -->
-      <div class="hud-bottom-right">
-        <div id="phone-call-card" class="phone-call-card hidden">
-          <div id="call-caller" class="call-caller"></div>
-          <div id="call-body" class="call-body"></div>
-          <div class="call-btns">
-            <button id="btn-call-accept" class="btn-mini-ok">接聽 (Y)</button>
-            <button id="btn-call-reject" class="btn-mini-no">掛斷 (N)</button>
-          </div>
-        </div>
+      <!-- Center Bottom: Contextual Yellow Prompt + Speedometer / Fuel / NOS Readout -->
+      <div class="hud-bottom-center">
+        <div id="interact-prompt" class="interact-prompt hidden"></div>
         <div id="vehicle-panel" class="vehicle-panel hidden">
           <div class="speed-row">
             <span id="speed-num" class="speed-num">0</span>
@@ -323,6 +313,18 @@
             <span>油 <b id="fuel-pct">100%</b></span>
             <span>NOS <b id="nos-pct">100%</b></span>
             <span id="stealth-tag" class="hidden">熄燈匿蹤</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Bottom Right: Weapon / Radio Ticker / Phone Call -->
+      <div class="hud-bottom-right">
+        <div id="phone-call-card" class="phone-call-card hidden">
+          <div id="call-caller" class="call-caller"></div>
+          <div id="call-body" class="call-body"></div>
+          <div class="call-btns">
+            <button id="btn-call-accept" class="btn-mini-ok">接聽 (Y)</button>
+            <button id="btn-call-reject" class="btn-mini-no">掛斷 (N)</button>
           </div>
         </div>
         <div id="weapon-panel" class="weapon-panel">
