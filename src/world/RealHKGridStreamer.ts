@@ -45,6 +45,11 @@ interface ChunkPropBatch {
   treeTrunks: THREE.Matrix4[];
   treeCrowns: Array<{ matrix: THREE.Matrix4; color: [number, number, number] }>;
   neonSigns: Array<{ matrix: THREE.Matrix4; tileIdx: number }>;
+  storefronts: Array<{ matrix: THREE.Matrix4; tileIdx: number }>;
+  trashBins: THREE.Matrix4[];
+  busStops: THREE.Matrix4[];
+  trafficLamps: Array<{ matrix: THREE.Matrix4; color: [number, number, number] }>;
+  coneBarriers: THREE.Matrix4[];
   rooftopBlocks: THREE.Matrix4[];
   propShadows: THREE.Matrix4[];
 }
@@ -217,11 +222,16 @@ export class RealHKGridStreamer {
   private treeTrunkMat: THREE.MeshStandardMaterial;
   private treeCrownMat: THREE.MeshStandardMaterial;
   private propShadowMat: THREE.MeshBasicMaterial;
+  private storefrontMat: THREE.MeshStandardMaterial;
+  private trashBinMat: THREE.MeshStandardMaterial;
+  private busStopMat: THREE.MeshStandardMaterial;
+  private trafficLampMat: THREE.MeshBasicMaterial;
+  private coneBarrierMat: THREE.MeshStandardMaterial;
   private asphaltNormalTex: THREE.Texture | null = null;
   private asphaltRoughTex: THREE.Texture | null = null;
   private ownedTextures: THREE.Texture[] = [];
 
-  // Global InstancedMesh prop batches across ALL loaded chunks (reduces 70+ prop draw calls to 8!)
+  // Global InstancedMesh prop batches across ALL loaded chunks (keeps total prop draw calls minimal!)
   private instancedPropsGroup = new THREE.Group();
   private lampPoleInst: THREE.InstancedMesh | null = null;
   private lampHeadInst: THREE.InstancedMesh | null = null;
@@ -229,10 +239,18 @@ export class RealHKGridStreamer {
   private treeTrunkInst: THREE.InstancedMesh | null = null;
   private treeCrownInst: THREE.InstancedMesh | null = null;
   private neonSignInst: THREE.InstancedMesh | null = null;
+  private storefrontInst: THREE.InstancedMesh | null = null;
+  private trashBinInst: THREE.InstancedMesh | null = null;
+  private busStopInst: THREE.InstancedMesh | null = null;
+  private trafficLampInst: THREE.InstancedMesh | null = null;
+  private coneBarrierInst: THREE.InstancedMesh | null = null;
   private rooftopInst: THREE.InstancedMesh | null = null;
   private propShadowInst: THREE.InstancedMesh | null = null;
   private sharedUnitBox = new THREE.BoxGeometry(1, 1, 1);
   private sharedNeonGeo = new THREE.BoxGeometry(1, 1, 0.12);
+  private sharedStorefrontGeo = new THREE.BoxGeometry(1, 1, 1);
+  private sharedTrashBinGeo = new THREE.CylinderGeometry(0.24, 0.22, 0.92, 8);
+  private sharedConeGeo = new THREE.ConeGeometry(0.22, 0.68, 7);
   private sharedTrunkGeo = new THREE.CylinderGeometry(0.14, 0.2, 1, 6);
   private sharedCrownGeo = new THREE.IcosahedronGeometry(0.5, 1);
   private sharedShadowGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
@@ -256,7 +274,7 @@ export class RealHKGridStreamer {
     this.instancedPropsGroup.name = `InstancedStreetProps_${theme}`;
     this.root.add(this.instancedPropsGroup);
 
-    // Clone theme-appropriate PBR facade materials: crisp glass curtain walls vs strictly matte concrete/tong-lau
+    // Clone theme-appropriate PBR facade materials: crisp glass curtain walls vs dark matte concrete/tong-lau (no pink/cyan wash)
     const styleNames =
       theme === 'macau'
         ? (['macau_gold', 'macau_colonial', 'hk_hblock', 'hk_industrial'] as const)
@@ -268,18 +286,18 @@ export class RealHKGridStreamer {
       const baseMat = this.textures.getFacadeMaterial(st);
       const m = baseMat.clone();
       m.vertexColors = true;
-      // Glass curtain wall (idx=0) has specular sheen; dry concrete / tong-lau / H-block stay authentically matte!
-      m.metalness = idx === 0 ? 0.36 : idx === 3 ? 0.16 : 0.04;
-      m.roughness = idx === 0 ? 0.24 : idx === 3 ? 0.56 : 0.86;
-      m.envMapIntensity = idx === 0 ? 0.82 : 0.34;
-      m.emissiveIntensity = idx === 0 ? 0.24 : 0.14;
+      // Glass curtain wall (idx=0) has subtle reflection; concrete/tong-lau/H-block stay dark matte!
+      m.metalness = idx === 0 ? 0.34 : idx === 3 ? 0.12 : 0.03;
+      m.roughness = idx === 0 ? 0.28 : idx === 3 ? 0.64 : 0.90;
+      m.envMapIntensity = idx === 0 ? 0.72 : 0.24;
+      m.emissiveIntensity = idx === 0 ? 0.20 : 0.12;
       return m;
     });
 
     this.roofMat = new THREE.MeshStandardMaterial({
-      color: '#2e3642',
-      roughness: 0.88,
-      metalness: 0.05,
+      color: '#252c36',
+      roughness: 0.90,
+      metalness: 0.04,
     });
 
     this.initAsphaltPBRMaps();
@@ -300,29 +318,56 @@ export class RealHKGridStreamer {
     });
     this.sidewalkMat = this.createSidewalkPaverMaterial();
     this.railingMat = new THREE.MeshStandardMaterial({
-      color: '#cfd8e2',
-      roughness: 0.48,
-      metalness: 0.42,
+      color: '#c8d2dc',
+      roughness: 0.52,
+      metalness: 0.38,
     });
     this.viaductMat = new THREE.MeshStandardMaterial({
-      color: '#5a6370',
-      roughness: 0.86,
-      metalness: 0.05,
+      color: '#525b68',
+      roughness: 0.88,
+      metalness: 0.04,
       side: THREE.DoubleSide,
     });
     this.poleMat = new THREE.MeshStandardMaterial({
-      color: '#343c48',
-      roughness: 0.58,
-      metalness: 0.52,
+      color: '#2d3540',
+      roughness: 0.62,
+      metalness: 0.48,
     });
     this.landMat = this.createSidewalkPaverMaterial(true);
-    // High-luminance HDR streetlamp heads (> 1.05 triggers tight selective Bloom!)
+    // High-luminance HDR streetlamp heads (> 1.12 triggers tight selective Bloom!)
     this.lampHeadMat = new THREE.MeshBasicMaterial({
-      color: new THREE.Color(1.55, 1.32, 0.92),
+      color: new THREE.Color(1.62, 1.38, 0.96),
       toneMapped: false,
     });
     // Crisp, sharp InstancedMesh Hong Kong / Macau / Taiwan neon shop signboard atlas (per-instance UV tile!)
     this.neonBoardMat = this.createHKNeonAtlasMaterial();
+    // Crisp modular 0m–6m Hong Kong ground-floor storefronts (shutters, convenience stores, cha chaan teng, pharmacies)
+    this.storefrontMat = this.createHKStorefrontAtlasMaterial();
+    // Iconic HK orange street litter bin
+    this.trashBinMat = new THREE.MeshStandardMaterial({
+      color: '#e65a18',
+      roughness: 0.58,
+      metalness: 0.08,
+    });
+    // Iconic HK white/crimson bus stop sign plate
+    this.busStopMat = new THREE.MeshStandardMaterial({
+      color: '#d9382e',
+      emissive: '#401210',
+      emissiveIntensity: 0.45,
+      roughness: 0.42,
+      metalness: 0.25,
+    });
+    // Glowing traffic light signal heads (HDR color via instanceColor!)
+    this.trafficLampMat = new THREE.MeshBasicMaterial({
+      color: '#ffffff',
+      toneMapped: false,
+    });
+    // Orange road safety cones & barriers
+    this.coneBarrierMat = new THREE.MeshStandardMaterial({
+      color: '#f2651c',
+      roughness: 0.48,
+      metalness: 0.06,
+    });
     this.treeTrunkMat = new THREE.MeshStandardMaterial({
       color: '#4e3e30',
       roughness: 0.94,
@@ -636,6 +681,189 @@ varying vec2 vAtlasUv;`
   float tubeMask = smoothstep(0.28, 0.62, luma);
   sampledDiffuseColor.rgb *= mix(0.85, uNeonBoost, tubeMask);
   diffuseColor *= sampledDiffuseColor;
+#endif`
+        );
+    };
+    return mat;
+  }
+
+  /**
+   * Builds a crisp 4x2 (8-shop) procedural Hong Kong ground-floor storefront texture atlas (0m–6m)
+   * with metal shutters, lit convenience stores, cha chaan teng, pharmacies, and roast-meat shops
+   * cleanly rendered in 1 InstancedMesh draw call to mask blurry photogrammetry building bases.
+   */
+  private createHKStorefrontAtlasMaterial(): THREE.MeshStandardMaterial {
+    if (typeof document === 'undefined') {
+      return new THREE.MeshStandardMaterial({ color: '#2b313c', roughness: 0.78 });
+    }
+    const W = 1024;
+    const H = 512;
+    const cw = W / 4;
+    const ch = H / 2;
+    const c = document.createElement('canvas');
+    c.width = W;
+    c.height = H;
+    const ctx = c.getContext('2d');
+
+    const shops: Array<{
+      title: string;
+      sub: string;
+      fascia: string;
+      text: string;
+      kind: 'lit_warm' | 'lit_cool' | 'shutter' | 'pharmacy';
+    }> = [
+      { title: '金龍冰室・茶餐廳', sub: 'CHA CHAAN TENG', fascia: '#0f4a44', text: '#ffe27a', kind: 'lit_warm' },
+      { title: '8 仔便利士多 24H', sub: 'CONVENIENCE STORE', fascia: '#155c32', text: '#ffffff', kind: 'lit_cool' },
+      { title: '九龍參茸大藥房', sub: 'DISPENSARY & HERBS', fascia: '#8c1a1f', text: '#ffd86b', kind: 'pharmacy' },
+      { title: '永安五金・鐵閘', sub: 'CLOSED SHUTTER', fascia: '#2a303a', text: '#c2ccd8', kind: 'shutter' },
+      { title: '明記燒臘麵家', sub: 'ROAST & NOODLES', fascia: '#9e2618', text: '#fff2b0', kind: 'lit_warm' },
+      { title: '信誠大押・金行', sub: 'PAWN & JEWELLERY', fascia: '#1f232c', text: '#f4c44e', kind: 'lit_warm' },
+      { title: '先鋒電器數碼城', sub: 'ELECTRONICS', fascia: '#133763', text: '#8eeaff', kind: 'lit_cool' },
+      { title: '街坊茶記・麵食', sub: 'LOCAL CAFE', fascia: '#35482e', text: '#ffe99c', kind: 'shutter' },
+    ];
+
+    if (ctx) {
+      ctx.fillStyle = '#1d222b';
+      ctx.fillRect(0, 0, W, H);
+
+      shops.forEach((sh, idx) => {
+        const col = idx % 4;
+        const row = Math.floor(idx / 4);
+        const x0 = col * cw;
+        const y0 = row * ch;
+
+        // Dark concrete frame & ground-floor structural piers
+        ctx.fillStyle = '#252b34';
+        ctx.fillRect(x0, y0, cw, ch);
+        ctx.fillStyle = '#181c23';
+        ctx.fillRect(x0 + 6, y0 + 6, cw - 12, ch - 12);
+
+        // Top signboard fascia (upper 30% of 5.2m shopfront)
+        ctx.fillStyle = sh.fascia;
+        ctx.fillRect(x0 + 10, y0 + 12, cw - 20, 62);
+        ctx.strokeStyle = 'rgba(255,255,255,0.22)';
+        ctx.lineWidth = 2;
+        ctx.strokeRect(x0 + 10, y0 + 12, cw - 20, 62);
+
+        ctx.fillStyle = sh.text;
+        ctx.font = '900 22px "Noto Sans TC", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(sh.title, x0 + cw * 0.5, y0 + 36);
+        ctx.font = '700 10px monospace';
+        ctx.fillStyle = 'rgba(255,255,255,0.78)';
+        ctx.fillText(sh.sub, x0 + cw * 0.5, y0 + 60);
+
+        // Shopfront bay (lower 65%)
+        const bx = x0 + 16;
+        const by = y0 + 84;
+        const bw = cw - 32;
+        const bh = ch - 96;
+
+        if (sh.kind === 'shutter') {
+          // Corrugated steel HK roller shutter
+          ctx.fillStyle = '#3d4552';
+          ctx.fillRect(bx, by, bw, bh);
+          for (let sy = by + 4; sy < by + bh; sy += 7) {
+            ctx.fillStyle = sy % 14 === 0 ? '#2b313b' : '#525c6c';
+            ctx.fillRect(bx, sy, bw, 2);
+          }
+          // Subtle shutter graffiti / lock bar
+          ctx.fillStyle = '#1e242e';
+          ctx.fillRect(bx, by + bh - 16, bw, 16);
+        } else {
+          // Crisp lit glass shopfront interior
+          const grad = ctx.createLinearGradient(bx, by, bx, by + bh);
+          if (sh.kind === 'lit_cool') {
+            grad.addColorStop(0, '#c6e6f5');
+            grad.addColorStop(0.55, '#6da2bd');
+            grad.addColorStop(1, '#263a48');
+          } else if (sh.kind === 'pharmacy') {
+            grad.addColorStop(0, '#fff0cc');
+            grad.addColorStop(0.5, '#d4a65a');
+            grad.addColorStop(1, '#3d281c');
+          } else {
+            grad.addColorStop(0, '#ffe3a8');
+            grad.addColorStop(0.55, '#b87d3c');
+            grad.addColorStop(1, '#2c1f16');
+          }
+          ctx.fillStyle = grad;
+          ctx.fillRect(bx, by, bw, bh);
+
+          // Interior shelves / product rows
+          ctx.fillStyle = 'rgba(24, 28, 36, 0.38)';
+          for (let sy = by + 28; sy < by + bh - 24; sy += 26) {
+            ctx.fillRect(bx + 8, sy, bw - 16, 4);
+          }
+
+          // Aluminum glass mullions & sliding entrance door
+          ctx.strokeStyle = '#1f242c';
+          ctx.lineWidth = 4;
+          ctx.strokeRect(bx, by, bw, bh);
+          ctx.beginPath();
+          ctx.moveTo(bx + bw * 0.34, by);
+          ctx.lineTo(bx + bw * 0.34, by + bh);
+          ctx.moveTo(bx + bw * 0.68, by);
+          ctx.lineTo(bx + bw * 0.68, by + bh);
+          ctx.stroke();
+
+          // Kickplate along pavement base
+          ctx.fillStyle = '#202630';
+          ctx.fillRect(bx, by + bh - 18, bw, 18);
+        }
+      });
+    }
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 16;
+    tex.needsUpdate = true;
+    this.ownedTextures.push(tex);
+
+    const mat = new THREE.MeshStandardMaterial({
+      map: tex,
+      emissiveMap: tex,
+      emissive: new THREE.Color('#c8d4e0'),
+      emissiveIntensity: 0.42,
+      roughness: 0.68,
+      metalness: 0.14,
+    });
+    mat.customProgramCacheKey = () => 'hk-instanced-storefront-atlas-v1';
+    mat.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+attribute float aShopIdx;
+varying vec2 vShopUv;`
+        )
+        .replace(
+          '#include <uv_vertex>',
+          `#include <uv_vertex>
+{
+  float col = mod(aShopIdx, 4.0);
+  float row = floor(aShopIdx / 4.0);
+  vShopUv = vec2((col + uv.x * 0.96 + 0.02) * 0.25, 1.0 - (row + (1.0 - uv.y) * 0.96 + 0.02) * 0.5);
+}`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+varying vec2 vShopUv;`
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#ifdef USE_MAP
+  vec4 sampledDiffuseColor = texture2D( map, vShopUv );
+  diffuseColor *= sampledDiffuseColor;
+#endif`
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#ifdef USE_EMISSIVEMAP
+  vec4 emissiveColor = texture2D( emissiveMap, vShopUv );
+  totalEmissiveRadiance *= emissiveColor.rgb;
 #endif`
         );
     };
@@ -1174,6 +1402,11 @@ varying vec2 vAtlasUv;`
       treeTrunks: [],
       treeCrowns: [],
       neonSigns: [],
+      storefronts: [],
+      trashBins: [],
+      busStops: [],
+      trafficLamps: [],
+      coneBarriers: [],
       rooftopBlocks: [],
       propShadows: [],
     };
@@ -1194,6 +1427,13 @@ varying vec2 vAtlasUv;`
       propDummy.updateMatrix();
       arr.push(propDummy.matrix.clone());
     };
+
+    // Narrow overly wide OSM road widths to authentic dense Hong Kong lane proportions
+    // so streets feel lively and road quads never slice awkwardly into building bases!
+    const getRoadHalfWidth = (road: StreamedRoad): number =>
+      road.isHighway
+        ? Math.min(7.4, Math.max(4.6, road.width * 0.4))
+        : Math.min(5.1, Math.max(3.1, road.width * 0.36));
 
     // Filter out underground tunnel roads (e.g., Central-Wan Chai Bypass Tunnel) so they never slice across surface streets!
     // Keep cross-harbour sea tunnel corridors (Red/West Tunnel under Victoria Harbour) drivable.
@@ -1221,7 +1461,7 @@ varying vec2 vAtlasUv;`
       surfaceRoads.push({ rIdx, road });
       // Only ground-level roads block sidewalks & streetlamps (elevated flyovers pass overhead at 5.2m–8.8m)
       if (road.elev >= 1) continue;
-      const hw = road.width * 0.5;
+      const hw = getRoadHalfWidth(road);
       for (let i = 0; i < road.points.length - 1; i++) {
         const [x0, z0] = road.points[i];
         const [x1, z1] = road.points[i + 1];
@@ -1268,7 +1508,7 @@ varying vec2 vAtlasUv;`
     const juncBuckets = new Map<string, { sumX: number; sumZ: number; count: number; maxHalfW: number; roadIds: Set<number> }>();
     for (const { rIdx, road } of surfaceRoads) {
       if (road.elev >= 1) continue;
-      const hw = road.width * 0.5;
+      const hw = getRoadHalfWidth(road);
       const pts = road.points;
       for (let i = 0; i < pts.length; i++) {
         const [px, pz] = pts[i];
@@ -1288,13 +1528,14 @@ varying vec2 vAtlasUv;`
       }
     }
 
-    // Stamp clean dark-asphalt circular junction pads flush with y=0 roads (never burying tires/feet!)
+    // Stamp clean dark-asphalt circular junction pads + instanced Hong Kong traffic light poles at corners!
     const juncY = 0.04;
+    let trafficLightBudget = 16;
     for (const b of juncBuckets.values()) {
       if (b.roadIds.size < 2) continue;
       const cxJ = b.sumX / b.count;
       const czJ = b.sumZ / b.count;
-      const rad = Math.min(14, b.maxHalfW * 1.18);
+      const rad = Math.min(10.5, b.maxHalfW * 1.16);
       const segs = 12;
       const centerIdx = junctionAcc.pos.length / 3;
       junctionAcc.pos.push(cxJ, juncY, czJ);
@@ -1310,14 +1551,46 @@ varying vec2 vAtlasUv;`
         const nxt = (k + 1) % segs;
         junctionAcc.idx.push(centerIdx, centerIdx + 1 + nxt, centerIdx + 1 + k);
       }
+
+      // Place instanced HK traffic signal pole on a clear sidewalk corner of the junction
+      if (trafficLightBudget > 0) {
+        const offD = rad + 1.35;
+        for (const [oxJ, ozJ] of [
+          [offD, offD],
+          [-offD, -offD],
+          [offD, -offD],
+          [-offD, offD],
+        ]) {
+          const lx = cxJ + oxJ;
+          const lz = czJ + ozJ;
+          if (isClearOfAllRoads(lx, lz, 0.9)) {
+            trafficLightBudget--;
+            pushInstMatrix(props.lampPoles, lx, 0.2 + 2.1, lz, 0.16, 4.2, 0.16, 0);
+            pushInstMatrix(props.lampPoles, lx, 0.2 + 3.65, lz, 0.34, 0.92, 0.34, 0);
+            pushInstMatrix(props.propShadows, lx, 0.22, lz, 0.9, 1, 0.9, 0);
+            const isGreen = (trafficLightBudget & 1) === 0;
+            propDummy.position.set(lx, 0.2 + (isGreen ? 3.4 : 3.9), lz);
+            propDummy.rotation.set(0, 0, 0);
+            propDummy.scale.set(0.38, 0.22, 0.38);
+            propDummy.updateMatrix();
+            props.trafficLamps.push({
+              matrix: propDummy.matrix.clone(),
+              color: isGreen ? [0.22, 1.55, 0.55] : [1.75, 0.24, 0.22],
+            });
+            break;
+          }
+        }
+      }
     }
 
     let lampBudget = 24;
+    let storefrontBudget = isDenseNeonDistrict ? 34 : 14;
+    let clutterBudget = 32;
     const chunkRoadBias = ((data.cx * 7 + data.cz * 13) & 3) * 0.0012;
     for (const { rIdx, road } of surfaceRoads) {
       const pts = road.points;
       const acc = road.isHighway ? hwyAcc : streetAcc;
-      const halfW = road.width * 0.5;
+      const halfW = getRoadHalfWidth(road);
       const isFlyover = road.elev >= 1;
       // Surface streets stay within 0.002–0.036m so y=0 pedestrians & vehicle tires NEVER clip into asphalt!
       // Elevated expressways/flyovers (e.g. Tsing Kwai Highway elev=2) span overhead at real viaduct height (5.2m / 8.8m).
@@ -1487,8 +1760,8 @@ varying vec2 vAtlasUv;`
                 sidewalkAcc.idx.push(cb, cb + 1, cb + 2, cb, cb + 2, cb + 3);
 
                 // Classic Hong Kong white steel pedestrian guardrails (InstancedMesh batched!)
-                if (swLen >= 10 && (road.width >= 9 || road.isHighway)) {
-                  const rOff = halfW + 0.55;
+                if (swLen >= 10 && (road.width >= 8 || road.isHighway)) {
+                  const rOff = halfW + 0.52;
                   const rx0 = sx0 + nx * side * rOff;
                   const rz0 = sz0 + nz * side * rOff;
                   const rx1 = sx1 + nx * side * rOff;
@@ -1498,6 +1771,54 @@ varying vec2 vAtlasUv;`
                   const rYaw = Math.atan2(rx1 - rx0, rz1 - rz0);
                   pushInstMatrix(props.railings, rMidX, swY + 0.88, rMidZ, 0.06, 0.07, swLen, rYaw);
                   pushInstMatrix(props.railings, rMidX, swY + 0.48, rMidZ, 0.06, 0.06, swLen, rYaw);
+                }
+
+                // Crisp modular Hong Kong ground-floor storefronts (0m–5.4m) aligned cleanly to outer sidewalk edge
+                // Masks blurry/melted photogrammetry building bases with shutters, convenience stores, cha chaan teng & pharmacies!
+                if (!road.isHighway && storefrontBudget > 0 && swLen >= 10) {
+                  const shopW = Math.min(8.2, Math.max(6.4, swLen * 0.42));
+                  const sfOff = halfW + 0.12 + swWidth + 0.82;
+                  const sfX = (sx0 + sx1) * 0.5 + nx * side * sfOff;
+                  const sfZ = (sz0 + sz1) * 0.5 + nz * side * sfOff;
+                  if (isClearOfAllRoads(sfX, sfZ, 1.5)) {
+                    storefrontBudget--;
+                    const faceYaw = Math.atan2(-nx * side, -nz * side);
+                    propDummy.position.set(sfX, swY + 2.6, sfZ);
+                    propDummy.rotation.set(0, faceYaw, 0);
+                    propDummy.scale.set(shopW, 5.2, 1.6);
+                    propDummy.updateMatrix();
+                    props.storefronts.push({
+                      matrix: propDummy.matrix.clone(),
+                      tileIdx: (rIdx * 3 + i + (side > 0 ? 1 : 0)) & 7,
+                    });
+                  }
+                }
+
+                // Instanced Hong Kong sidewalk clutter: orange trash bins, bus stop poles, and road cones/barriers
+                if (!road.isHighway && clutterBudget > 0 && swLen >= 9) {
+                  const hash = (rIdx * 13 + i * 7 + (side > 0 ? 3 : 0)) & 7;
+                  const curbOff = halfW + 0.82;
+                  const px = sx0 + ux * Math.min(4.0, swLen * 0.35) + nx * side * curbOff;
+                  const pz = sz0 + uz * Math.min(4.0, swLen * 0.35) + nz * side * curbOff;
+                  if (isClearOfAllRoads(px, pz, 0.5)) {
+                    clutterBudget--;
+                    if (hash <= 2) {
+                      // Iconic bright orange HK street litter bin + grey top cap
+                      pushInstMatrix(props.trashBins, px, swY + 0.46, pz, 1, 1, 1, 0);
+                      pushInstMatrix(props.lampPoles, px, swY + 0.96, pz, 0.44, 0.12, 0.44, 0);
+                      pushInstMatrix(props.propShadows, px, swY + 0.03, pz, 0.72, 1, 0.72, 0);
+                    } else if (hash <= 4) {
+                      // HK bus stop pole + red/white route sign plate
+                      const poleYaw = Math.atan2(-nx * side, -nz * side);
+                      pushInstMatrix(props.lampPoles, px, swY + 1.45, pz, 0.09, 2.9, 0.09, 0);
+                      pushInstMatrix(props.busStops, px, swY + 2.45, pz, 0.56, 0.72, 0.12, poleYaw);
+                      pushInstMatrix(props.propShadows, px, swY + 0.03, pz, 0.65, 1, 0.65, 0);
+                    } else if (hash === 5) {
+                      // Twin orange road cones along curb
+                      pushInstMatrix(props.coneBarriers, px, swY + 0.34, pz, 1, 1, 1, 0);
+                      pushInstMatrix(props.coneBarriers, px + ux * 1.15, swY + 0.34, pz + uz * 1.15, 1, 1, 1, 0);
+                    }
+                  }
                 }
               }
             }
@@ -1814,8 +2135,9 @@ varying vec2 vAtlasUv;`
   }
 
   /**
-   * Rebuilds the 8 global InstancedMesh batches across all loaded chunks (streetlights, lamp heads,
-   * guardrails, trees, sharp neon shop signs, rooftop blocks, and grounded prop contact shadows).
+   * Rebuilds the global InstancedMesh batches across all loaded chunks (streetlights, lamp heads,
+   * guardrails, trees, sharp neon shop signs, 0m–6m HK ground-floor storefronts, orange trash bins,
+   * bus stops, traffic signal heads, road cones, rooftop blocks, and grounded prop contact shadows).
    */
   private rebuildInstancedProps(): void {
     const clearInst = (inst: THREE.InstancedMesh | null, disposeGeo = false) => {
@@ -1829,6 +2151,11 @@ varying vec2 vAtlasUv;`
     clearInst(this.treeTrunkInst);
     clearInst(this.treeCrownInst);
     clearInst(this.neonSignInst, true);
+    clearInst(this.storefrontInst, true);
+    clearInst(this.trashBinInst);
+    clearInst(this.busStopInst);
+    clearInst(this.trafficLampInst);
+    clearInst(this.coneBarrierInst);
     clearInst(this.rooftopInst);
     clearInst(this.propShadowInst);
 
@@ -1838,6 +2165,11 @@ varying vec2 vAtlasUv;`
     this.treeTrunkInst = null;
     this.treeCrownInst = null;
     this.neonSignInst = null;
+    this.storefrontInst = null;
+    this.trashBinInst = null;
+    this.busStopInst = null;
+    this.trafficLampInst = null;
+    this.coneBarrierInst = null;
     this.rooftopInst = null;
     this.propShadowInst = null;
 
@@ -1849,6 +2181,11 @@ varying vec2 vAtlasUv;`
     const treeTrunks: THREE.Matrix4[] = [];
     const treeCrowns: Array<{ matrix: THREE.Matrix4; color: [number, number, number] }> = [];
     const neonSigns: Array<{ matrix: THREE.Matrix4; tileIdx: number }> = [];
+    const storefronts: Array<{ matrix: THREE.Matrix4; tileIdx: number }> = [];
+    const trashBins: THREE.Matrix4[] = [];
+    const busStops: THREE.Matrix4[] = [];
+    const trafficLamps: Array<{ matrix: THREE.Matrix4; color: [number, number, number] }> = [];
+    const coneBarriers: THREE.Matrix4[] = [];
     const rooftopBlocks: THREE.Matrix4[] = [];
     const propShadows: THREE.Matrix4[] = [];
 
@@ -1859,6 +2196,11 @@ varying vec2 vAtlasUv;`
       treeTrunks.push(...ch.props.treeTrunks);
       treeCrowns.push(...ch.props.treeCrowns);
       neonSigns.push(...ch.props.neonSigns);
+      storefronts.push(...ch.props.storefronts);
+      trashBins.push(...ch.props.trashBins);
+      busStops.push(...ch.props.busStops);
+      trafficLamps.push(...ch.props.trafficLamps);
+      coneBarriers.push(...ch.props.coneBarriers);
       rooftopBlocks.push(...ch.props.rooftopBlocks);
       propShadows.push(...ch.props.propShadows);
     }
@@ -1881,6 +2223,9 @@ varying vec2 vAtlasUv;`
     this.lampHeadInst = buildSimple(lampHeads, this.sharedUnitBox, this.lampHeadMat);
     this.railingInst = buildSimple(railings, this.sharedUnitBox, this.railingMat);
     this.treeTrunkInst = buildSimple(treeTrunks, this.sharedTrunkGeo, this.treeTrunkMat);
+    this.trashBinInst = buildSimple(trashBins, this.sharedTrashBinGeo, this.trashBinMat);
+    this.busStopInst = buildSimple(busStops, this.sharedUnitBox, this.busStopMat);
+    this.coneBarrierInst = buildSimple(coneBarriers, this.sharedConeGeo, this.coneBarrierMat);
     this.rooftopInst = buildSimple(rooftopBlocks, this.sharedUnitBox, this.roofMat);
     if (this.rooftopInst) this.rooftopInst.visible = !this.suppressBuildingMeshes;
     this.propShadowInst = buildSimple(propShadows, this.sharedShadowGeo, this.propShadowMat);
@@ -1898,6 +2243,38 @@ varying vec2 vAtlasUv;`
       inst.frustumCulled = false;
       this.instancedPropsGroup.add(inst);
       this.treeCrownInst = inst;
+    }
+
+    if (trafficLamps.length > 0) {
+      const inst = new THREE.InstancedMesh(this.sharedUnitBox, this.trafficLampMat, trafficLamps.length);
+      const c = new THREE.Color();
+      for (let i = 0; i < trafficLamps.length; i++) {
+        inst.setMatrixAt(i, trafficLamps[i].matrix);
+        c.setRGB(trafficLamps[i].color[0], trafficLamps[i].color[1], trafficLamps[i].color[2]);
+        inst.setColorAt(i, c);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
+      inst.frustumCulled = false;
+      this.instancedPropsGroup.add(inst);
+      this.trafficLampInst = inst;
+    }
+
+    if (storefronts.length > 0) {
+      const geo = this.sharedStorefrontGeo.clone();
+      const shopArr = new Float32Array(storefronts.length);
+      for (let i = 0; i < storefronts.length; i++) {
+        shopArr[i] = storefronts[i].tileIdx;
+      }
+      geo.setAttribute('aShopIdx', new THREE.InstancedBufferAttribute(shopArr, 1));
+      const inst = new THREE.InstancedMesh(geo, this.storefrontMat, storefronts.length);
+      for (let i = 0; i < storefronts.length; i++) {
+        inst.setMatrixAt(i, storefronts[i].matrix);
+      }
+      inst.instanceMatrix.needsUpdate = true;
+      inst.frustumCulled = false;
+      this.instancedPropsGroup.add(inst);
+      this.storefrontInst = inst;
     }
 
     if (neonSigns.length > 0) {
@@ -2026,6 +2403,9 @@ varying vec2 vAtlasUv;`
     this.parentGroup.remove(this.root);
     this.sharedUnitBox.dispose();
     this.sharedNeonGeo.dispose();
+    this.sharedStorefrontGeo.dispose();
+    this.sharedTrashBinGeo.dispose();
+    this.sharedConeGeo.dispose();
     this.sharedTrunkGeo.dispose();
     this.sharedCrownGeo.dispose();
     this.sharedShadowGeo.dispose();
@@ -2043,6 +2423,11 @@ varying vec2 vAtlasUv;`
     this.landMat.dispose();
     this.lampHeadMat.dispose();
     this.neonBoardMat.dispose();
+    this.storefrontMat.dispose();
+    this.trashBinMat.dispose();
+    this.busStopMat.dispose();
+    this.trafficLampMat.dispose();
+    this.coneBarrierMat.dispose();
     this.treeTrunkMat.dispose();
     this.treeCrownMat.dispose();
   }

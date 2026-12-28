@@ -355,16 +355,16 @@ export class WeatherSystem {
       this.mainShadowLight.intensity = 0.68;
       this.mainShadowLight.color.set('#9ab3cc');
     } else if (this.mode === 'rain_night' || nightFactor > 0.72) {
-      // Deep Hong Kong overcast neon night sky (no stars, no white panel, subtle harbour mist)
-      this.skyMat.uniforms.uTopColor.value.set('#080d18');
-      this.skyMat.uniforms.uHorizonColor.value.set('#1a253a');
+      // Deep Hong Kong overcast night sky — dark neutral lighting so matte concrete walls never wash out
+      this.skyMat.uniforms.uTopColor.value.set('#070b14');
+      this.skyMat.uniforms.uHorizonColor.value.set('#141d2e');
       this.skyMat.uniforms.uNightStrength.value = 1.0;
-      this.fog.color.set('#121a29');
-      this.hemiLight.color.set('#5e84b8');
-      this.hemiLight.groundColor.set('#1a2030');
-      this.hemiLight.intensity = 0.62;
-      this.mainShadowLight.intensity = 0.92;
-      this.mainShadowLight.color.set('#98c2f0');
+      this.fog.color.set('#0f1624');
+      this.hemiLight.color.set('#4c688c');
+      this.hemiLight.groundColor.set('#131822');
+      this.hemiLight.intensity = 0.48;
+      this.mainShadowLight.intensity = 0.78;
+      this.mainShadowLight.color.set('#9ab8dc');
     } else if (nightFactor > 0.25) {
       // Golden dusk / dawn over Victoria Harbour
       this.skyMat.uniforms.uTopColor.value.set('#263656');

@@ -145,6 +145,43 @@ export class PedestrianSystem {
     return anyNearby && rng() < 0.2;
   }
 
+  /**
+   * Recycles the farthest pedestrian in the InstancedMesh pool to act as a fleeing hijacked driver
+   * sprinting away from the vehicle on foot (zero extra draw calls!).
+   */
+  spawnFleeingDriver(x: number, z: number, fleeFromX: number, fleeFromZ: number): void {
+    if (this.peds.length === 0) return;
+    let farthest = this.peds[0];
+    let maxDistSq = -1;
+    for (const p of this.peds) {
+      const dSq = (p.x - fleeFromX) ** 2 + (p.z - fleeFromZ) ** 2;
+      if (dSq > maxDistSq) {
+        maxDistSq = dSq;
+        farthest = p;
+      }
+    }
+    const dx = x - fleeFromX;
+    const dz = z - fleeFromZ;
+    const len = Math.max(0.2, Math.hypot(dx, dz));
+    farthest.x = x;
+    farthest.z = z;
+    farthest.vx = (dx / len) * 5.2;
+    farthest.vz = (dz / len) * 5.2;
+    farthest.panicking = true;
+  }
+
+  /**
+   * Returns true if at least one pedestrian is close enough to witness a street crime (e.g. carjacking).
+   */
+  hasWitnessNearby(x: number, z: number, radius = 34): boolean {
+    const rSq = radius * radius;
+    for (const p of this.peds) {
+      const dSq = (p.x - x) ** 2 + (p.z - z) ** 2;
+      if (dSq <= rSq) return true;
+    }
+    return false;
+  }
+
   getMarinePolicePosition(): THREE.Vector3 | null {
     return this.marinePoliceBoat ? this.marinePoliceBoat.position.clone() : null;
   }

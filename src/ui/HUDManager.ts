@@ -329,11 +329,9 @@ export class HUDManager {
   }
 
   syncTouchVisibility(): void {
-    if (this.input.shouldShowTouchHUD()) {
-      this.elTouch.classList.remove('hidden');
-    } else {
-      this.elTouch.classList.add('hidden');
-    }
+    const show = this.input.shouldShowTouchHUD();
+    this.elTouch.classList.toggle('hidden', !show);
+    this.elHud.classList.toggle('has-touch', show);
   }
 
   showToast(msg: string, durationSec = 4.2): void {

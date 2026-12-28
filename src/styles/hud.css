@@ -474,12 +474,24 @@ button:active {
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85);
 }
 
-/* Contextual Yellow Prompt */
-.interact-prompt {
+/* Bottom Center: Contextual Yellow Prompt + Speedometer / Fuel / NOS */
+.hud-bottom-center {
   position: absolute;
-  bottom: calc(var(--safe-b) + 18px);
+  bottom: calc(var(--safe-b) + 8px);
   left: 50%;
   transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  pointer-events: none;
+  z-index: 22;
+}
+
+/* Contextual Yellow Prompt */
+.interact-prompt {
+  position: static;
+  transform: none;
   padding: 8px 16px;
   background: rgba(14, 19, 28, 0.92);
   border: 1px solid var(--gold);
@@ -492,7 +504,7 @@ button:active {
   cursor: pointer;
 }
 
-/* Bottom Right: Vehicle + Weapon + Radio + Phone Call */
+/* Bottom Right: Weapon + Radio + Phone Call */
 .hud-bottom-right {
   position: absolute;
   bottom: var(--safe-b);
@@ -502,6 +514,10 @@ button:active {
   align-items: flex-end;
   gap: 6px;
   max-width: 290px;
+}
+
+.hud-layer.has-touch .hud-bottom-right {
+  right: calc(var(--safe-r) + 158px);
 }
 
 .phone-call-card {
@@ -550,16 +566,17 @@ button:active {
 
 .vehicle-panel {
   background: var(--bg-panel);
-  border: 1px solid var(--border-subtle);
-  border-radius: 7px;
-  padding: 7px 12px;
-  text-align: right;
+  border: 1px solid rgba(36, 210, 240, 0.3);
+  border-radius: 8px;
+  padding: 6px 14px;
+  text-align: center;
+  backdrop-filter: blur(6px);
 }
 
 .speed-row {
   display: flex;
   align-items: baseline;
-  justify-content: flex-end;
+  justify-content: center;
   gap: 6px;
 }
 
@@ -585,7 +602,7 @@ button:active {
 .mini-gauges {
   display: flex;
   gap: 10px;
-  justify-content: flex-end;
+  justify-content: center;
   font-family: 'JetBrains Mono', monospace;
   font-size: 11px;
   color: var(--text-muted);
@@ -657,11 +674,11 @@ button:active {
   pointer-events: auto;
   touch-action: none;
   position: absolute;
-  bottom: calc(var(--safe-b) + 138px);
+  bottom: calc(var(--safe-b) + 14px);
   right: calc(var(--safe-r) + 10px);
   display: grid;
-  grid-template-columns: repeat(2, 68px);
-  gap: 8px;
+  grid-template-columns: repeat(2, 64px);
+  gap: 7px;
 }
 
 .tbtn {
@@ -676,13 +693,13 @@ button:active {
   font-size: 12px;
 }
 .tbtn-sm {
-  height: 46px;
+  height: 44px;
 }
 .tbtn-lg {
   grid-column: span 2;
-  height: 54px;
+  height: 50px;
   background: rgba(185, 36, 47, 0.86);
-  font-size: 14px;
+  font-size: 13.5px;
 }
 .tbtn-ability {
   background: rgba(18, 125, 178, 0.84);
@@ -696,109 +713,180 @@ button:active {
   .bars-stack {
     width: 132px;
   }
+  .hud-bottom-center {
+    bottom: calc(var(--safe-b) + 112px);
+  }
   .interact-prompt {
-    bottom: calc(var(--safe-b) + 150px);
     font-size: 12px;
     padding: 6px 12px;
-    max-width: 58vw;
+    max-width: 56vw;
     text-align: center;
   }
   .touch-joystick {
     bottom: calc(var(--safe-b) + 124px);
-    width: 106px;
-    height: 106px;
+    width: 104px;
+    height: 104px;
   }
   .touch-knob {
-    width: 42px;
-    height: 42px;
+    width: 40px;
+    height: 40px;
   }
   .touch-actions-right {
-    bottom: calc(var(--safe-b) + 114px);
-    grid-template-columns: repeat(2, 60px);
+    bottom: calc(var(--safe-b) + 10px);
+    grid-template-columns: repeat(2, 56px);
     gap: 6px;
   }
+  .hud-layer.has-touch .hud-bottom-right {
+    right: calc(var(--safe-r) + 134px);
+  }
+  .tbtn-xs {
+    height: 30px;
+    font-size: 10px;
+  }
   .tbtn-sm {
-    height: 40px;
+    height: 38px;
     font-size: 11px;
   }
   .tbtn-lg {
-    height: 46px;
-    font-size: 13px;
+    height: 44px;
+    font-size: 12.5px;
   }
 }
 
-/* Compact landscape mobile / small window (e.g. 640x360, 800x450, iPhone landscape) */
-@media (max-height: 520px) {
+/* Landscape Mobile & Compact Viewports (iPhone / iPad landscape): Zero-overlap HUD & scaled touch cluster */
+@media (orientation: landscape) and (max-height: 620px), (max-height: 520px) {
   .hud-top-right {
-    gap: 4px;
-    max-width: 44vw;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 3px;
+    max-width: min(330px, 44vw);
   }
-  .wallet-row {
-    gap: 4px;
+  .status-row {
+    gap: 5px;
+  }
+  .pill-hud-btn {
+    height: 28px;
+    padding: 0 8px;
+    font-size: 11px;
+  }
+  .icon-btn {
+    width: 28px;
+    height: 28px;
+    font-size: 14px;
+  }
+  .wanted-badge {
+    padding: 2px 7px;
     font-size: 10.5px;
-    padding: 3px 6px;
+    gap: 4px;
+  }
+  .wallet-strip {
+    gap: 6px;
+    font-size: 10.5px;
+    padding: 3px 7px;
   }
   .district-plate {
-    padding: 4px 8px;
+    padding: 3px 8px;
+    max-width: 100%;
   }
   .district-zh {
-    font-size: 12px;
+    font-size: 11.5px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
   .district-en {
     font-size: 9px;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
-  .meta-row {
+  .meta-strip {
+    gap: 6px;
     font-size: 10px;
-    padding: 2px 6px;
+    padding: 2px 7px;
   }
   .radar-shell {
-    width: 84px;
-    height: 84px;
+    width: 82px;
+    height: 82px;
   }
   .bars-stack {
-    width: 122px;
+    width: 118px;
+    gap: 3px;
   }
-  .toast-bar {
-    top: calc(var(--safe-t) + 8px);
-    bottom: auto;
-    left: 50%;
-    transform: translateX(-50%);
-    max-width: 48vw;
+  .bar-track {
+    height: 15px;
+  }
+  .bar-text {
+    font-size: 9.5px;
+  }
+  .hud-bottom-center {
+    bottom: calc(var(--safe-b) + 6px);
+    gap: 4px;
+  }
+  .vehicle-panel {
+    padding: 4px 10px;
+  }
+  .speed-num {
+    font-size: 20px;
+  }
+  .veh-name {
     font-size: 11px;
-    padding: 5px 10px;
+  }
+  .mini-gauges {
+    font-size: 10px;
+    gap: 7px;
   }
   .interact-prompt {
-    bottom: calc(var(--safe-b) + 18px);
-    font-size: 11.5px;
-    padding: 5px 11px;
-    max-width: 44vw;
+    font-size: 11px;
+    padding: 4px 10px;
+    max-width: 42vw;
   }
   .touch-joystick {
     bottom: calc(var(--safe-b) + 96px);
     left: calc(var(--safe-l) + 10px);
-    width: 92px;
-    height: 92px;
+    width: 88px;
+    height: 88px;
   }
   .touch-knob {
-    width: 36px;
-    height: 36px;
+    width: 34px;
+    height: 34px;
   }
+  /* Scale down right-side touch button cluster ~18% and anchor cleanly bottom-right */
   .touch-actions-right {
-    bottom: calc(var(--safe-b) + 66px);
+    bottom: calc(var(--safe-b) + 6px);
     right: calc(var(--safe-r) + 8px);
-    grid-template-columns: repeat(2, 54px);
+    grid-template-columns: repeat(2, 48px);
     gap: 5px;
   }
+  .tbtn {
+    border-radius: 8px;
+  }
+  .tbtn-xs {
+    height: 26px;
+    font-size: 9.5px;
+  }
   .tbtn-sm {
-    height: 34px;
-    font-size: 10.5px;
+    height: 32px;
+    font-size: 10px;
   }
   .tbtn-lg {
-    height: 38px;
-    font-size: 12px;
+    height: 36px;
+    font-size: 11px;
   }
   .hud-bottom-right {
+    bottom: calc(var(--safe-b) + 6px);
+    right: var(--safe-r);
     gap: 4px;
+  }
+  /* Keep weapon readout cleanly to the left of the bottom-right touch cluster */
+  .hud-layer.has-touch .hud-bottom-right {
+    right: calc(var(--safe-r) + 116px);
+  }
+  .weapon-panel {
+    padding: 3px 8px;
+    font-size: 10.5px;
+    gap: 6px;
   }
   .radio-ticker {
     display: none;
@@ -1172,6 +1260,18 @@ button:active {
   height: 34px;
   font-size: 11px;
   background: rgba(18, 26, 40, 0.82);
+}
+
+@media (orientation: landscape) and (max-height: 620px), (max-height: 520px) {
+  .status-row .pill-hud-btn {
+    height: 28px;
+    padding: 0 8px;
+    font-size: 11px;
+  }
+  .touch-actions-right .tbtn-xs {
+    height: 26px;
+    font-size: 9.5px;
+  }
 }
 
 .tbtn-enter {

@@ -338,25 +338,22 @@ float hkHash21(vec2 p) {
   float winMask = step(0.24, floorFrac) * step(floorFrac, 0.78) * step(0.18, colFrac) * step(colFrac, 0.82);
   float rnd = hkHash21(vec2(colIdx, floorIdx));
   float towerLit = step(0.46, rnd) * step(6.5, wy);
-  // Warm tungsten residential / cool office cyan / occasional Hong Kong neon pink-gold accents
+  // Subtle neutral-warm office & residential windows on dark matte concrete/glass towers (no pink/cyan wall wash)
   vec3 winCol = rnd > 0.88
-    ? vec3(0.22, 0.92, 1.0)
-    : rnd > 0.78
-      ? vec3(1.0, 0.44, 0.68)
-      : vec3(1.0, 0.84, 0.56);
+    ? vec3(0.76, 0.88, 1.0)
+    : vec3(1.0, 0.88, 0.66);
   float luma = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));
   // Avoid lighting flat bright roofs or dark trees; focus on vertical building surfaces
-  float facadeGate = smoothstep(0.04, 0.22, luma) * (1.0 - smoothstep(0.75, 0.98, luma));
-  // Street-level warm pink/cyan neon upward bounce on lower building podiums (5m–22m)
-  float streetBounce = exp(-abs(wy - 11.0) * 0.095);
-  float neonHue = hkHash21(floor(vHybridWorldPos.xz * 0.06));
-  vec3 bounceCol = mix(vec3(0.08, 0.72, 0.95), vec3(0.95, 0.24, 0.55), neonHue);
-  // Subtle skyline crown highlight on tall Central/Admiralty/Kowloon towers (> 110m)
-  float crownBand = smoothstep(115.0, 185.0, wy) * (0.28 + 0.25 * sin(wy * 0.18));
+  float facadeGate = smoothstep(0.05, 0.24, luma) * (1.0 - smoothstep(0.72, 0.96, luma));
+  // Very subtle neutral warm street-level bounce (eliminates hazy pink/cyan bleed!)
+  float streetBounce = exp(-abs(wy - 9.0) * 0.14);
+  vec3 bounceCol = vec3(0.55, 0.52, 0.48);
+  // Subtle cool architectural crown accent on tall skyline towers (> 120m)
+  float crownBand = smoothstep(125.0, 195.0, wy) * (0.18 + 0.16 * sin(wy * 0.18));
   vec3 nightAdd =
-    winCol * winMask * towerLit * facadeGate * 0.78 +
-    bounceCol * streetBounce * 0.22 +
-    vec3(0.26, 0.76, 1.0) * crownBand * 0.28;
+    winCol * winMask * towerLit * facadeGate * 0.52 +
+    bounceCol * streetBounce * 0.04 +
+    vec3(0.32, 0.46, 0.64) * crownBand * 0.18;
   gl_FragColor.rgb += nightAdd * uNightFactor;
 }
 #include <dithering_fragment>`

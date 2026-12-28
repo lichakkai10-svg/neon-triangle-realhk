@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
+import * as THREE from 'three';
 import { CollisionWorld } from '../physics/CollisionWorld';
 import { TAIWAN_SEVEN_CITIES } from '../regions/taiwan/TaiwanRegion';
 import { HK_MACAU_DISTRICTS, HK_MACAU_ZONES } from '../regions/hkMacau/HKMacauData';
 import { MissionEngine } from '../systems/MissionEngine';
 import { SaveSystem } from '../core/SaveSystem';
+import { VehicleManager } from '../vehicles/VehicleManager';
+import { ElevationField } from '../world/ElevationField';
 
 describe('11-07 Regression Gates: Collisions, Regions, 8-Slot Missions & Save Resume', () => {
   it('prevents clipping through buildings and guarantees Kwai Chung Berth 8 main avenues stay clear', () => {
@@ -100,5 +103,49 @@ describe('11-07 Regression Gates: Collisions, Regions, 8-Slot Missions & Save Re
 
     const photoSpots = HK_MACAU_ZONES.filter((z) => z.kind === 'photo_spot');
     expect(photoSpots.length).toBe(6);
+  });
+
+  it('supports NPC car hijacking within 4m, smooth wall sliding, and police anti-pinning flank AI', () => {
+    const scene = new THREE.Scene();
+    const vm = new VehicleManager(scene);
+    const col = new CollisionWorld();
+    const elev = new ElevationField('hk-macau');
+
+    // 1. Hijackable slow NPC taxi within 4m (fast taxi > 30 km/h ignored)
+    const npcTaxi = vm.spawnVehicle('red_crown_taxi', 240, 0, 30, 0, 'traffic');
+    npcTaxi.state.speedMs = 12; // Too fast to hijack on foot
+    expect(vm.findNearestVehicle(240, 0, 32.5, 5.5)).toBeNull();
+    npcTaxi.state.speedMs = 2; // Slow-moving -> hijackable!
+    const found = vm.findNearestVehicle(240, 0, 32.5, 5.5);
+    expect(found?.id).toBe(npcTaxi.id);
+    const exitPos = vm.hijackVehicle(npcTaxi, 'left');
+    expect(npcTaxi.role).toBe('parked');
+    expect(Math.hypot(exitPos.driverX - 240, exitPos.driverZ - 30)).toBeGreaterThan(1.2);
+
+    // 2. Smooth wall sliding: car hitting wall obliquely keeps tangential speed instead of bouncing backward
+    col.addBox({ id: 'wall_x', minX: 100, maxX: 110, minY: 0, maxY: 20, minZ: -20, maxZ: 20, tag: 'building' });
+    const hero = vm.spawnVehicle('nightwolf_r34', 99.1, 0, 0, Math.PI / 6, 'parked');
+    hero.state.vx = 5;
+    hero.state.vz = 9;
+    hero.state.speedMs = 10;
+    vm.updatePlayerVehicle(
+      hero,
+      { throttle: 1, steer: 0, handbrake: false, nos: false },
+      0.05,
+      0.8,
+      'rain_night',
+      elev,
+      col,
+      false
+    );
+    expect(hero.state.vz).toBeGreaterThan(4); // Slid smoothly along +Z wall instead of reversing!
+
+    // 3. Police anti-pinning flank triggers after > 1.5s stuck against player bumper
+    const cruiser = vm.spawnVehicle('police_cruiser', 240, 0, 34.5, 0, 'police');
+    const playerPos = new THREE.Vector3(240, 0, 30);
+    for (let i = 0; i < 36; i++) {
+      vm.updateTrafficAndPolice(0.05, playerPos, null, [], 'left', elev, 'rain_night', 2, undefined, col);
+    }
+    expect((cruiser.flankTimer ?? 0) > 0).toBe(true);
   });
 });

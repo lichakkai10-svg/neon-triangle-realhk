@@ -359,11 +359,11 @@ export class GameEngine {
       addStrip(-20, 5, 0, 2, 10, 28, '#e09a68');
       addStrip(0, -10, 0, 34, 2, 34, '#242b34');
     } else if (key === 'night') {
-      envScene.background = new THREE.Color('#0f1624');
-      addStrip(0, 16, 0, 32, 2, 32, '#1a273e');
-      addStrip(20, 4, 0, 2, 8, 28, '#194d66');
-      addStrip(-20, 4, 0, 2, 8, 28, '#66243d');
-      addStrip(0, -10, 0, 34, 2, 34, '#0c1018');
+      envScene.background = new THREE.Color('#0c111b');
+      addStrip(0, 16, 0, 32, 2, 32, '#141e2e');
+      addStrip(20, 4, 0, 2, 8, 28, '#172233');
+      addStrip(-20, 4, 0, 2, 8, 28, '#191f2b');
+      addStrip(0, -10, 0, 34, 2, 34, '#090d14');
     } else {
       envScene.background = new THREE.Color('#1e242c');
       addStrip(0, 16, 0, 32, 2, 32, '#3a4654');
@@ -635,12 +635,12 @@ export class GameEngine {
               ? 0.72
               : 0.32;
 
-    // Selective Bloom: high luminance threshold (>1.0) so ONLY HDR neon tubes,
-    // streetlights, and vehicle headlights/taillights glow without washing out buildings or UI
+    // Selective Bloom: high luminance threshold (>1.12) so ONLY HDR vehicle lights,
+    // police sirens, streetlights, and sharp neon sign tubes glow—zero building glare
     if (this.bloomPass) {
-      this.bloomPass.strength = day01 > 0.8 ? 0.08 : 0.28;
-      this.bloomPass.threshold = day01 > 0.8 ? 1.18 : 1.05;
-      this.bloomPass.radius = day01 > 0.8 ? 0.18 : 0.28;
+      this.bloomPass.strength = day01 > 0.8 ? 0.06 : 0.24;
+      this.bloomPass.threshold = day01 > 0.8 ? 1.24 : 1.12;
+      this.bloomPass.radius = day01 > 0.8 ? 0.16 : 0.24;
     }
 
     if (this.inMenu) {
@@ -1024,6 +1024,10 @@ export class GameEngine {
       stars >= 4
     );
 
+    const nearbyRealRoads =
+      region instanceof HKMacauRegion || region instanceof TaiwanRegion
+        ? region.getNearbyRealRoads(p.x, p.z)
+        : undefined;
     const trafficRes = this.vehicles.updateTrafficAndPolice(
       dt,
       new THREE.Vector3(p.x, p.y, p.z),
@@ -1032,7 +1036,9 @@ export class GameEngine {
       region.driveSide,
       region.elevation,
       weatherMode,
-      stars
+      stars,
+      nearbyRealRoads,
+      this.collisions
     );
 
     // Check bust condition if on foot and surrounded by police at high wanted
@@ -1174,8 +1180,10 @@ export class GameEngine {
       }
       const nearVeh = this.vehicles.findNearestVehicle(p.x, p.y, p.z, 5.5);
       if (nearVeh) {
-        const stealVerb = nearVeh.role === 'traffic' ? '拉司機搶車' : '上車／登艇';
-        return `[F] ${stealVerb}：${nearVeh.spec.nameZh}`;
+        if (nearVeh.role === 'traffic' || nearVeh.role === 'police') {
+          return `[F] 搶車：${nearVeh.spec.nameZh}`;
+        }
+        return `[F] 上車／登艇：${nearVeh.spec.nameZh}`;
       }
     }
     return null;
@@ -1332,12 +1340,26 @@ export class GameEngine {
       }
     }
 
-    const near = this.vehicles.findNearestVehicle(p.x, p.y, p.z, 6.2);
+    const near = this.vehicles.findNearestVehicle(p.x, p.y, p.z, 5.8);
     if (near) {
       if (near.role === 'traffic' || near.role === 'police') {
-        near.role = 'parked';
-        this.wanted.addHeat(16, { wearingMask: p.wearingMask });
-        this.hud.showToast(`強搶 ${near.spec.nameZh}！警方已接報！`, 3);
+        const wasPolice = near.role === 'police';
+        const { driverX, driverZ } = this.vehicles.hijackVehicle(near, reg.driveSide);
+        this.peds.spawnFleeingDriver(driverX, driverZ, p.x, p.z);
+        const witnessed =
+          wasPolice ||
+          this.lastNearestPoliceDist < 75 ||
+          this.peds.hasWitnessNearby(p.x, p.z, 34);
+        if (witnessed) {
+          this.wanted.setMinimumStars(1);
+          this.wanted.addHeat(wasPolice ? 22 : 14, { wearingMask: p.wearingMask });
+          this.hud.showToast(
+            `🚨 強搶 ${near.spec.nameZh} 被目擊！司機逃走，通緝升至 ${this.wanted.getStars()} 星！`,
+            3.5
+          );
+        } else {
+          this.hud.showToast(`已成功搶奪 ${near.spec.nameZh}（原司機落荒而逃）！`, 3);
+        }
       }
       this.activeVehicle = near;
       this.audio.playChime(440, 0.08);
