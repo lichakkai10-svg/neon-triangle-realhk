@@ -186,6 +186,7 @@ export class RealHKGridStreamer {
   private poleMat: THREE.MeshStandardMaterial;
   private landMat: THREE.MeshStandardMaterial;
   private neonSignMat: THREE.MeshBasicMaterial;
+  private neonBoardMat: THREE.MeshBasicMaterial;
   private treeTrunkMat: THREE.MeshStandardMaterial;
   private treeCrownMat: THREE.MeshStandardMaterial;
   private ownedTextures: THREE.Texture[] = [];
@@ -261,13 +262,15 @@ export class RealHKGridStreamer {
       metalness: 0.55,
     });
     this.landMat = this.createSidewalkPaverMaterial(true);
-    // MeshBasicMaterial with vertexColors preserves each neon signboard's true HK cyan/crimson/gold/jade hue
+    // Streetlamp glow heads (vertex-colored unlit)
     this.neonSignMat = new THREE.MeshBasicMaterial({
       color: '#ffffff',
       vertexColors: true,
       side: THREE.DoubleSide,
       toneMapped: false,
     });
+    // Authentic vertical Traditional Chinese bent-tube HK / Macau / Taiwan neon sign atlas!
+    this.neonBoardMat = this.createHKNeonAtlasMaterial();
     this.treeTrunkMat = new THREE.MeshStandardMaterial({
       color: '#5a4636',
       roughness: 0.92,
@@ -287,9 +290,9 @@ export class RealHKGridStreamer {
    */
   applyEnvironmentTuning(roadRoughness: number, wetReflect: number, nightFactor: number): void {
     const isWet = roadRoughness < 0.35;
-    const targetRoadRough = isWet ? Math.max(0.11, roadRoughness * 0.72) : Math.max(0.46, roadRoughness);
-    const targetRoadMetal = isWet ? 0.36 : 0.10;
-    const targetEnv = isWet ? 0.9 + wetReflect * 0.65 : 0.45;
+    const targetRoadRough = isWet ? Math.max(0.24, roadRoughness * 1.45) : Math.max(0.50, roadRoughness);
+    const targetRoadMetal = isWet ? 0.16 : 0.08;
+    const targetEnv = isWet ? 0.52 + wetReflect * 0.24 : 0.38;
 
     for (const rm of [this.roadMat, this.highwayMat, this.intersectionMat]) {
       rm.roughness = targetRoadRough;
@@ -298,14 +301,164 @@ export class RealHKGridStreamer {
       rm.needsUpdate = true;
     }
 
-    this.sidewalkMat.roughness = isWet ? 0.32 : 0.84;
-    this.sidewalkMat.metalness = isWet ? 0.16 : 0.04;
-    this.sidewalkMat.envMapIntensity = isWet ? 0.75 : 0.3;
+    this.sidewalkMat.roughness = isWet ? 0.38 : 0.84;
+    this.sidewalkMat.metalness = isWet ? 0.12 : 0.04;
+    this.sidewalkMat.envMapIntensity = isWet ? 0.48 : 0.28;
 
     this.buildingMats.forEach((bm, idx) => {
-      const baseGlow = idx === 0 ? 0.18 : 0.12;
-      const nightGlow = idx === 0 ? 1.12 : 0.86;
+      const baseGlow = idx === 0 ? 0.10 : 0.06;
+      const nightGlow = idx === 0 ? 0.62 : 0.38;
       bm.emissiveIntensity = baseGlow + nightFactor * nightGlow;
+    });
+
+    // Brighten bent-tube HK neon signs at night to engage HDR Bloom, tame slightly in bright daylight
+    const neonBoost = 0.72 + nightFactor * 0.56;
+    this.neonBoardMat.color.setRGB(neonBoost, neonBoost, neonBoost);
+  }
+
+  /**
+   * Generates a 1024x1024 4x4 atlas of 16 authentic Hong Kong / Macau / Taiwan
+   * vertical bent-tube neon signs (warm rose-pink, electric cyan, amber gold, jade green).
+   */
+  private createHKNeonAtlasMaterial(): THREE.MeshBasicMaterial {
+    if (typeof document === 'undefined') {
+      return new THREE.MeshBasicMaterial({ color: '#ff5588', side: THREE.DoubleSide });
+    }
+    const size = 1024;
+    const cell = 256;
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    const ctx = c.getContext('2d');
+
+    const signs: Array<{ chars: string; border: string; text: string; bg: string; badge?: string }> =
+      this.theme === 'macau'
+        ? [
+            { chars: '娛樂場', border: '#ffd24a', text: '#fff0a8', bg: '#1e1008', badge: 'VIP' },
+            { chars: '大押', border: '#ff3b78', text: '#ff96bc', bg: '#1b0710' },
+            { chars: '葡國菜', border: '#24e6ff', text: '#a8f8ff', bg: '#071822' },
+            { chars: '海鮮坊', border: '#ff7034', text: '#ffd2a8', bg: '#1e0e08' },
+            { chars: '金行', border: '#ffca38', text: '#fff2b0', bg: '#1e1406' },
+            { chars: '麻雀館', border: '#2cff94', text: '#b8ffd9', bg: '#071c12' },
+            { chars: '夜總會', border: '#ff3898', text: '#ffb0dc', bg: '#1c0615' },
+            { chars: '大藥房', border: '#28dcff', text: '#b6f4ff', bg: '#061620' },
+            { chars: '茶室', border: '#ff9036', text: '#ffe0b8', bg: '#1a0e06' },
+            { chars: '桑拿', border: '#ff427c', text: '#ffa6c4', bg: '#1a0812' },
+            { chars: '酒家', border: '#ffd046', text: '#fff0b2', bg: '#1b1106' },
+            { chars: '錶行', border: '#20e8d8', text: '#b4fff8', bg: '#061a18' },
+            { chars: '霓虹街', border: '#ff44aa', text: '#ffb8e4', bg: '#1a0716' },
+            { chars: '冰室', border: '#24e0ff', text: '#b4f4ff', bg: '#071722' },
+            { chars: '飯店', border: '#ff5238', text: '#ffc2b4', bg: '#1d0908' },
+            { chars: '濠江', border: '#38ff9c', text: '#c2ffe0', bg: '#071c13' },
+          ]
+        : this.theme === 'taiwan'
+          ? [
+              { chars: '西門夜市', border: '#ff4288', text: '#ffb0d0', bg: '#1a0712' },
+              { chars: '茶飲冰室', border: '#22e8ff', text: '#b0f6ff', bg: '#061822' },
+              { chars: '牛肉麵', border: '#ff9632', text: '#ffe2b6', bg: '#1c1006' },
+              { chars: '大藥局', border: '#2aff96', text: '#baffdc', bg: '#071c12' },
+              { chars: '鹽酥雞', border: '#ffd044', text: '#fff0b0', bg: '#1c1306' },
+              { chars: '漫畫王', border: '#28d8ff', text: '#b6f2ff', bg: '#061622' },
+              { chars: '卡拉OK', border: '#ff3ca2', text: '#ffb4de', bg: '#1c0616' },
+              { chars: '熱炒店', border: '#ff5638', text: '#ffc4b4', bg: '#1d0a08' },
+              { chars: '海鮮碳烤', border: '#ffbe34', text: '#ffebb0', bg: '#1b1206' },
+              { chars: '撞球館', border: '#20f0d8', text: '#b2fff6', bg: '#061b18' },
+              { chars: '電玩城', border: '#ff44cc', text: '#ffc0ee', bg: '#1a071a' },
+              { chars: '豆花冰', border: '#36e0ff', text: '#bcf4ff', bg: '#071620' },
+              { chars: '旅社', border: '#ff4874', text: '#ffacc2', bg: '#1a0810' },
+              { chars: '百貨行', border: '#ffd44a', text: '#fff2bc', bg: '#1c1306' },
+              { chars: '霓虹街', border: '#26f0a0', text: '#b8ffe2', bg: '#061c14' },
+              { chars: '夜市', border: '#ff6c30', text: '#ffd4b4', bg: '#1c0e06' },
+            ]
+          : [
+              { chars: '大押', border: '#ff3472', text: '#ff9ec0', bg: '#1a060e', badge: '當' },
+              { chars: '海鮮酒家', border: '#ffbe32', text: '#ffefb0', bg: '#1c1206' },
+              { chars: '麻雀館', border: '#26ff92', text: '#b8ffd8', bg: '#071b11' },
+              { chars: '茶餐廳', border: '#20e6ff', text: '#aef6ff', bg: '#061722' },
+              { chars: '冰室', border: '#ff4898', text: '#ffb4da', bg: '#1c0614' },
+              { chars: '大藥房', border: '#28d8ff', text: '#b6f2ff', bg: '#071620' },
+              { chars: '夜總會', border: '#ff36aa', text: '#ffb2e4', bg: '#1b0618' },
+              { chars: '金行', border: '#ffd242', text: '#fff4b6', bg: '#1d1406' },
+              { chars: '香港飯店', border: '#ff5234', text: '#ffc2b2', bg: '#1d0907' },
+              { chars: '桑拿', border: '#ff3e7e', text: '#ffa8c8', bg: '#1b0711' },
+              { chars: '錶行', border: '#20eed8', text: '#b4fff6', bg: '#061a18' },
+              { chars: '電器行', border: '#38c8ff', text: '#c0eeff', bg: '#061522' },
+              { chars: '九龍冰室', border: '#ff7a30', text: '#ffdab4', bg: '#1c0f06' },
+              { chars: '霓虹三角', border: '#1aeaff', text: '#ff6ec0', bg: '#0a0e1d' },
+              { chars: '旺角夜市', border: '#ff3c88', text: '#ffef9c', bg: '#1a0713' },
+              { chars: '大排檔', border: '#30ff98', text: '#c0ffe0', bg: '#071c13' },
+            ];
+
+    if (ctx) {
+      ctx.fillStyle = '#080b12';
+      ctx.fillRect(0, 0, size, size);
+
+      signs.forEach((s, idx) => {
+        const col = idx % 4;
+        const row = Math.floor(idx / 4);
+        const x0 = col * cell;
+        const y0 = row * cell;
+
+        // Dark weathered steel backing
+        ctx.fillStyle = s.bg;
+        ctx.fillRect(x0 + 10, y0 + 10, cell - 20, cell - 20);
+
+        // Outer glowing bent neon tube frame
+        ctx.save();
+        ctx.strokeStyle = s.border;
+        ctx.shadowColor = s.border;
+        ctx.shadowBlur = 18;
+        ctx.lineWidth = 8;
+        ctx.strokeRect(x0 + 22, y0 + 20, cell - 44, cell - 40);
+
+        // Inner thin accent tube (classic HK double-tube neon border)
+        ctx.shadowBlur = 8;
+        ctx.lineWidth = 3;
+        ctx.strokeStyle = '#ffffff';
+        ctx.globalAlpha = 0.72;
+        ctx.strokeRect(x0 + 22, y0 + 20, cell - 44, cell - 40);
+        ctx.globalAlpha = 1;
+
+        // Vertical Traditional Chinese neon calligraphy
+        const chars = Array.from(s.chars);
+        const fontSize = chars.length <= 2 ? 78 : chars.length === 3 ? 58 : 44;
+        ctx.font = `900 ${fontSize}px "Noto Sans TC", "PingFang TC", sans-serif`;
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+
+        const padTop = 44;
+        const usableH = cell - padTop * 2;
+        const stepY = chars.length > 1 ? usableH / (chars.length - 1) : 0;
+
+        chars.forEach((ch, ci) => {
+          const cy = chars.length === 1 ? y0 + cell * 0.5 : y0 + padTop + ci * stepY;
+          // Outer neon bloom pass
+          ctx.shadowColor = s.border;
+          ctx.shadowBlur = 22;
+          ctx.fillStyle = s.text;
+          ctx.fillText(ch, x0 + cell * 0.5, cy);
+          // Bright glass-tube core highlight
+          ctx.shadowBlur = 6;
+          ctx.fillStyle = '#ffffff';
+          ctx.globalAlpha = 0.55;
+          ctx.fillText(ch, x0 + cell * 0.5, cy);
+          ctx.globalAlpha = 1;
+        });
+        ctx.restore();
+      });
+    }
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    tex.needsUpdate = true;
+    this.ownedTextures.push(tex);
+    return new THREE.MeshBasicMaterial({
+      map: tex,
+      color: new THREE.Color(1.18, 1.18, 1.18),
+      side: THREE.DoubleSide,
+      toneMapped: false,
+      fog: true,
     });
   }
 
@@ -740,6 +893,7 @@ export class RealHKGridStreamer {
     const viaductAcc = createAcc();
     const poleAcc = createAcc();
     const neonAcc = createAcc(true);
+    const neonBoardAcc = createAcc();
     const treeTrunkAcc = createAcc();
     const treeCrownAcc = createAcc(true);
 
@@ -1090,18 +1244,26 @@ export class RealHKGridStreamer {
               pushBox(poleAcc, (mx + armX) * 0.5, 0.18 + 7.55, (mz + armZ) * 0.5, 0.16, 0.14, 1.9);
               pushBox(neonAcc, armX, 0.18 + 7.42, armZ, 0.65, 0.16, 0.45, [1.0, 0.88, 0.65]);
 
-              // Plant an urban banyan/ficus street tree 5.5m down the sidewalk (clear of roads)
+              // Plant an urban banyan/ficus street tree with granite planter box 5.5m down the sidewalk (clear of roads)
               if (!road.isHighway && segLen >= 30 && (rIdx + i) % 2 === 0) {
                 const tx = mx + ux * 5.2;
                 const tz = mz + uz * 5.2;
                 if (isClearOfAllRoads(tx, tz, 1.45)) {
-                  const trunkH = 2.6 + ((rIdx + i) % 3) * 0.45;
-                  pushBox(treeTrunkAcc, tx, 0.18 + trunkH * 0.5, tz, 0.38, trunkH, 0.38);
-                  const shade = 0.82 + ((rIdx * 3 + i) % 4) * 0.06;
-                  const leafCol: [number, number, number] = [0.18 * shade, 0.44 * shade, 0.20 * shade];
-                  const topCol: [number, number, number] = [0.24 * shade, 0.54 * shade, 0.25 * shade];
-                  pushBox(treeCrownAcc, tx, 0.18 + trunkH + 1.0, tz, 3.2, 2.2, 3.2, leafCol);
-                  pushBox(treeCrownAcc, tx + 0.35, 0.18 + trunkH + 2.1, tz - 0.25, 2.3, 1.6, 2.3, topCol);
+                  const trunkH = 2.7 + ((rIdx + i) % 3) * 0.4;
+                  // Granite sidewalk planter curb so tree is firmly grounded
+                  pushBox(poleAcc, tx, 0.18 + 0.16, tz, 1.35, 0.32, 1.35);
+                  // Trunk + upper fork
+                  pushBox(treeTrunkAcc, tx, 0.18 + 0.32 + trunkH * 0.5, tz, 0.34, trunkH, 0.34);
+                  const shade = 0.78 + ((rIdx * 3 + i) % 4) * 0.06;
+                  const darkLeaf: [number, number, number] = [0.11 * shade, 0.30 * shade, 0.15 * shade];
+                  const midLeaf: [number, number, number] = [0.16 * shade, 0.40 * shade, 0.20 * shade];
+                  const topLeaf: [number, number, number] = [0.22 * shade, 0.48 * shade, 0.24 * shade];
+                  const baseY = 0.18 + 0.32 + trunkH;
+                  // Layered asymmetric organic canopy clusters (never crude cones)
+                  pushBox(treeCrownAcc, tx, baseY + 0.65, tz, 3.1, 1.15, 2.7, darkLeaf);
+                  pushBox(treeCrownAcc, tx + 0.45, baseY + 1.1, tz - 0.35, 2.4, 1.15, 2.6, midLeaf);
+                  pushBox(treeCrownAcc, tx - 0.42, baseY + 1.05, tz + 0.38, 2.3, 1.05, 2.2, midLeaf);
+                  pushBox(treeCrownAcc, tx + 0.12, baseY + 1.75, tz - 0.1, 1.85, 0.95, 1.85, topLeaf);
                 }
               }
               break;
@@ -1144,10 +1306,6 @@ export class RealHKGridStreamer {
       const m = new THREE.Mesh(viaductGeo, this.viaductMat);
       group.add(m);
     }
-    const poleGeo = accToGeometry(poleAcc);
-    if (poleGeo) {
-      group.add(new THREE.Mesh(poleGeo, this.poleMat));
-    }
 
     // 3. Merged Extruded Real Buildings with Per-Building Architectural Tint Variety + Shopfront Base + Mong Kok Neon!
     const wallAccs: GeoAccumulator[] = [
@@ -1182,16 +1340,8 @@ export class RealHKGridStreamer {
             [0.95, 0.92, 0.86], // Sunlit Off-White Public Estate
           ];
 
-    const neonPalette: Array<[number, number, number]> = [
-      [0.16, 0.90, 1.0],  // HK Neon Cyan
-      [1.0, 0.24, 0.36],  // Crimson Signboard
-      [1.0, 0.78, 0.24],  // Gold Pawnshop / Seafood Sign
-      [0.24, 0.96, 0.56], // Jade Green Pharmacy/Mahjong Sign
-      [1.0, 0.45, 0.14],  // Warm Cha Chaan Teng Orange
-    ];
-
     const colliderIds: string[] = [];
-    let neonSignBudget = isDenseNeonDistrict ? 42 : 14;
+    let neonSignBudget = isDenseNeonDistrict ? 56 : 18;
 
     for (let bi = 0; bi < data.buildings.length; bi++) {
       const b = data.buildings[bi];
@@ -1283,27 +1433,43 @@ export class RealHKGridStreamer {
           }
         }
 
-        // Dense 3D Perpendicular Protruding Hong Kong / Mong Kok Neon Signboards (伸出式立體霓虹招牌)
-        const stride = isDenseNeonDistrict ? 4 : 11;
-        if (neonSignBudget > 0 && h >= 10 && edgeLen >= 6 && edgeLen <= 32 && (bi + i) % stride === 0) {
+        // Dense 3D Perpendicular Protruding Hong Kong / Mong Kok Vertical Chinese Neon Signboards (伸出式直排中文霓虹招牌)
+        const stride = isDenseNeonDistrict ? 3 : 9;
+        if (neonSignBudget > 0 && h >= 10 && edgeLen >= 5.5 && edgeLen <= 38 && (bi + i) % stride === 0) {
           neonSignBudget--;
           const midX = (x0 + x1) * 0.5;
           const midZ = (z0 + z1) * 0.5;
-          const signY = 5.4 + ((bi * 5 + i * 3) % Math.max(3, Math.min(10, Math.floor(h - 6))));
-          const proj = 2.4 + ((bi + i) % 3) * 0.6;
-          const signH = 1.4 + ((bi * 3) % 3) * 0.65;
-          const col = neonPalette[(bi + i) % neonPalette.length];
+          const signY = 5.2 + ((bi * 5 + i * 3) % Math.max(3, Math.min(11, Math.floor(h - 7))));
+          const proj = 1.9 + ((bi + i) % 3) * 0.45;
+          // Authentic tall vertical HK signboard proportions
+          const signH = 3.2 + ((bi * 3 + i) % 3) * 0.85;
 
-          // Double-sided perpendicular protruding signboard sticking out over the street!
-          const sx0 = midX + nx * 0.35;
-          const sz0 = midZ + nz * 0.35;
-          const sx1 = midX + nx * proj;
-          const sz1 = midZ + nz * proj;
+          const sx0 = midX + nx * 0.42;
+          const sz0 = midZ + nz * 0.42;
+          const sx1 = midX + nx * (0.42 + proj);
+          const sz1 = midZ + nz * (0.42 + proj);
           const sdx = dx / edgeLen;
           const sdz = dz / edgeLen;
-          const nb = neonAcc.pos.length / 3;
-          // Front & back faces of protruding signboard
-          neonAcc.pos.push(
+
+          // Twin steel wall-mount cantilever brackets connecting building wall to sign (zero floating!)
+          const brkX = (midX + sx0) * 0.5;
+          const brkZ = (midZ + sz0) * 0.5;
+          pushBox(poleAcc, brkX, signY + 0.35, brkZ, Math.abs(nx) * 0.6 + 0.1, 0.08, Math.abs(nz) * 0.6 + 0.1);
+          pushBox(poleAcc, brkX, signY + signH - 0.35, brkZ, Math.abs(nx) * 0.6 + 0.1, 0.08, Math.abs(nz) * 0.6 + 0.1);
+
+          // Pick deterministic cell from 4x4 Vertical HK Neon Atlas
+          const tileIdx = (bi * 7 + i * 3) & 15;
+          const colIdx = tileIdx % 4;
+          const rowIdx = Math.floor(tileIdx / 4);
+          const u0 = colIdx * 0.25 + 0.012;
+          const u1 = (colIdx + 1) * 0.25 - 0.012;
+          // Canvas Y=0 is top; Three.js CanvasTexture flipY=true puts row 0 at V=[0.75, 1.0]
+          const v1 = 1.0 - rowIdx * 0.25 - 0.012;
+          const v0 = 1.0 - (rowIdx + 1) * 0.25 + 0.012;
+
+          const nb = neonBoardAcc.pos.length / 3;
+          // Front & back faces of protruding vertical Chinese neon signboard
+          neonBoardAcc.pos.push(
             sx0, signY, sz0,
             sx1, signY, sz1,
             sx1, signY + signH, sz1,
@@ -1313,15 +1479,15 @@ export class RealHKGridStreamer {
             sx0, signY + signH, sz0,
             sx1, signY + signH, sz1
           );
-          neonAcc.norm.push(
+          neonBoardAcc.norm.push(
             sdx, 0, sdz, sdx, 0, sdz, sdx, 0, sdz, sdx, 0, sdz,
             -sdx, 0, -sdz, -sdx, 0, -sdz, -sdx, 0, -sdz, -sdx, 0, -sdz
           );
-          for (let k = 0; k < 8; k++) {
-            neonAcc.uv.push(0, 0);
-            neonAcc.col!.push(col[0], col[1], col[2]);
-          }
-          neonAcc.idx.push(
+          neonBoardAcc.uv.push(
+            u0, v0, u1, v0, u1, v1, u0, v1,
+            u0, v0, u1, v0, u1, v1, u0, v1
+          );
+          neonBoardAcc.idx.push(
             nb, nb + 1, nb + 2, nb, nb + 2, nb + 3,
             nb + 4, nb + 5, nb + 6, nb + 4, nb + 6, nb + 7
           );
@@ -1390,9 +1556,18 @@ export class RealHKGridStreamer {
       buildingMeshes.push(roofMesh);
     }
 
+    const poleGeo = accToGeometry(poleAcc);
+    if (poleGeo) {
+      group.add(new THREE.Mesh(poleGeo, this.poleMat));
+    }
+
     const neonGeo = accToGeometry(neonAcc);
     if (neonGeo) {
       group.add(new THREE.Mesh(neonGeo, this.neonSignMat));
+    }
+    const neonBoardGeo = accToGeometry(neonBoardAcc);
+    if (neonBoardGeo) {
+      group.add(new THREE.Mesh(neonBoardGeo, this.neonBoardMat));
     }
 
     const trunkGeo = accToGeometry(treeTrunkAcc);
@@ -1535,6 +1710,7 @@ export class RealHKGridStreamer {
     this.poleMat.dispose();
     this.landMat.dispose();
     this.neonSignMat.dispose();
+    this.neonBoardMat.dispose();
     this.treeTrunkMat.dispose();
     this.treeCrownMat.dispose();
   }

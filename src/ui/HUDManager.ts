@@ -25,6 +25,12 @@ export interface HUDCallbacks {
   onCycleProtagonist: () => void;
   onInteractClick: () => void;
   onOpenSettings: () => void;
+  onOpenJobs: () => void;
+  onStartJob: (missionId: string) => void;
+  onCycleRadio: () => void;
+  onSaveNow: () => void;
+  onReplayTutorial: () => void;
+  onTutorialSkip: () => void;
   onCloseModal: () => void;
   onSelectMTRStation: (stationId: string) => void;
   onMTRTunnelEscape: () => void;
@@ -46,8 +52,9 @@ export interface HUDCallbacks {
 }
 
 /**
- * Manages the locked minimal HUD, cinematic 3D main menu, touch virtual joystick,
- * MTR interactive map, touch-only Heartbeat QTE, interior menus, and non-brand Cantonese banners.
+ * Manages the locked minimal HUD, cinematic 3D main menu showcase, onboarding tutorial,
+ * mobile portrait landscape prompt, touch virtual joystick, MTR map, jobs/check-in board,
+ * Heartbeat QTE, interior menus, and non-brand Cantonese banners.
  */
 export class HUDManager {
   readonly minimap: MinimapRenderer;
@@ -61,19 +68,26 @@ export class HUDManager {
   private lastAlertTagsHtml = '';
   private lastActiveProtagId: ProtagonistId | '' = '';
   private protagTabButtons: HTMLButtonElement[] = [];
+  private rotateDismissed = false;
 
   // Cached DOM references
   private elMenu = document.getElementById('main-menu')!;
   private elHud = document.getElementById('hud-layer')!;
   private elTouch = document.getElementById('touch-layer')!;
   private elVignette = document.getElementById('fx-vignette')!;
+  private elShutterFlash = document.getElementById('shutter-flash');
   private elCrosshair = document.getElementById('crosshair')!;
+  private elRotatePrompt = document.getElementById('rotate-prompt');
   private elModalBackdrop = document.getElementById('modal-backdrop')!;
   private elModalContent = document.getElementById('modal-content')!;
   private elBanner = document.getElementById('status-banner')!;
   private elBannerTitle = document.getElementById('banner-title')!;
   private elBannerSub = document.getElementById('banner-sub')!;
   private elBannerActions = document.getElementById('banner-actions')!;
+
+  private elTutorialCard = document.getElementById('tutorial-card');
+  private elTutorialBadge = document.getElementById('tutorial-badge');
+  private elTutorialText = document.getElementById('tutorial-text');
 
   private elMissionBox = document.getElementById('mission-box')!;
   private elMissionCode = document.getElementById('mission-code')!;
@@ -94,6 +108,7 @@ export class HUDManager {
   private elDistrictEn = document.getElementById('district-en')!;
   private elWeatherLabel = document.getElementById('weather-label')!;
   private elClockLabel = document.getElementById('clock-label')!;
+  private elFpsLabel = document.getElementById('fps-label');
   private elDcLabel = document.getElementById('dc-label')!;
 
   private elHpFill = document.getElementById('hp-fill')!;
@@ -112,11 +127,29 @@ export class HUDManager {
   private elWeaponAmmo = document.getElementById('weapon-ammo')!;
   private elRadioTicker = document.getElementById('radio-ticker')!;
 
+  private elTouchEnter = document.getElementById('tbtn-enter');
+  private elTouchInteract = document.getElementById('tbtn-interact');
+
   private elPhoneCard = document.getElementById('phone-call-card')!;
   private elCallCaller = document.getElementById('call-caller')!;
   private elCallBody = document.getElementById('call-body')!;
 
-  constructor(input: InputManager, cb: HUDCallbacks, hasSave: boolean) {
+  constructor(
+    input: InputManager,
+    cb: HUDCallbacks,
+    initOpts: {
+      hasSave: boolean;
+      saveSummary?: {
+        protagonistZh: string;
+        locationLabel: string;
+        hkd: number;
+        savedAtLabel: string;
+        photoCount: number;
+      } | null;
+      initialWeather: WeatherMode;
+      initialQuality: QualityPreset;
+    }
+  ) {
     this.input = input;
     this.cb = cb;
     this.protagTabButtons = Array.from(document.querySelectorAll<HTMLButtonElement>('.protag-tab'));
@@ -124,13 +157,104 @@ export class HUDManager {
       document.getElementById('minimap-canvas') as HTMLCanvasElement
     );
 
-    if (hasSave) {
-      document.getElementById('btn-menu-continue')?.classList.remove('hidden');
+    if (initOpts.hasSave) {
+      this.updateContinueSummary(initOpts.saveSummary ?? null);
     }
+    this.syncMenuPills(initOpts.initialWeather, initOpts.initialQuality);
 
     this.bindStaticButtons();
     this.bindTouchJoystick();
+    this.setupOrientationPrompt();
     this.syncTouchVisibility();
+  }
+
+  updateContinueSummary(
+    summary: {
+      protagonistZh: string;
+      locationLabel: string;
+      hkd: number;
+      savedAtLabel: string;
+      photoCount: number;
+    } | null
+  ): void {
+    const btn = document.getElementById('btn-menu-continue');
+    if (!btn) return;
+    btn.classList.remove('hidden');
+    if (summary) {
+      btn.textContent = `繼續上次存檔（${summary.protagonistZh} · ${summary.locationLabel} · HK$${summary.hkd.toLocaleString()} · ${summary.savedAtLabel}）`;
+    } else {
+      btn.textContent = '繼續上次存檔';
+    }
+  }
+
+  syncMenuPills(weather: WeatherMode, quality: QualityPreset): void {
+    document.querySelectorAll<HTMLButtonElement>('[data-menu-weather]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.menuWeather === weather);
+    });
+    document.querySelectorAll<HTMLButtonElement>('[data-menu-quality]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.menuQuality === quality);
+    });
+  }
+
+  updateTutorial(stepIndex: number | null, totalSteps: number, instruction: string): void {
+    if (!this.elTutorialCard || !this.elTutorialBadge || !this.elTutorialText) return;
+    if (stepIndex === null) {
+      this.elTutorialCard.classList.add('hidden');
+      return;
+    }
+    this.elTutorialBadge.textContent = `新手導引 ${stepIndex + 1}/${totalSteps}`;
+    this.elTutorialText.textContent = instruction;
+    this.elTutorialCard.classList.remove('hidden');
+  }
+
+  triggerShutterFlash(): void {
+    if (!this.elShutterFlash) return;
+    this.elShutterFlash.classList.remove('hidden');
+    // Restart animation cleanly
+    this.elShutterFlash.style.animation = 'none';
+    void this.elShutterFlash.offsetWidth;
+    this.elShutterFlash.style.animation = '';
+    setTimeout(() => this.elShutterFlash?.classList.add('hidden'), 430);
+  }
+
+  private setupOrientationPrompt(): void {
+    const checkPortrait = () => {
+      if (!this.elRotatePrompt || this.rotateDismissed) return;
+      const isCoarse =
+        typeof window.matchMedia === 'function' && window.matchMedia('(pointer: coarse)').matches;
+      const isPortrait = window.innerHeight > window.innerWidth && window.innerWidth <= 900;
+      if (isCoarse && isPortrait) {
+        this.elRotatePrompt.classList.remove('hidden');
+      } else {
+        this.elRotatePrompt.classList.add('hidden');
+      }
+    };
+    checkPortrait();
+    window.addEventListener('resize', checkPortrait);
+    window.addEventListener('orientationchange', checkPortrait);
+
+    document.getElementById('btn-dismiss-rotate')?.addEventListener('click', () => {
+      this.rotateDismissed = true;
+      this.elRotatePrompt?.classList.add('hidden');
+    });
+
+    document.getElementById('btn-lock-landscape')?.addEventListener('click', async () => {
+      try {
+        if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
+          await document.documentElement.requestFullscreen();
+        }
+        const ori = screen.orientation as unknown as { lock?: (mode: string) => Promise<void> };
+        if (ori && typeof ori.lock === 'function') {
+          await ori.lock('landscape');
+        }
+        this.elRotatePrompt?.classList.add('hidden');
+      } catch {
+        // iOS Safari disallows programmatic lock; dismiss gracefully with a tip
+        this.rotateDismissed = true;
+        this.elRotatePrompt?.classList.add('hidden');
+        this.showToast('iOS 瀏覽器請直接將手機打橫並解鎖螢幕旋轉，即可自動轉橫向畫面。', 4.5);
+      }
+    });
   }
 
   isModalOpen(): boolean {
@@ -520,11 +644,25 @@ export class HUDManager {
         touchRow.appendChild(touchBtn);
         container.appendChild(touchRow);
 
-        // Audio & Save Reset
+        // Audio, Manual Save, Tutorial Replay & Save Reset
         const botRow = document.createElement('div');
         botRow.style.display = 'flex';
-        botRow.style.gap = '10px';
+        botRow.style.flexWrap = 'wrap';
+        botRow.style.gap = '8px';
         botRow.style.marginTop = '14px';
+        const saveBtn = document.createElement('button');
+        saveBtn.className = 'btn-primary';
+        saveBtn.textContent = '💾 立即存檔';
+        saveBtn.onclick = () => {
+          this.cb.onSaveNow();
+        };
+        const tutBtn = document.createElement('button');
+        tutBtn.className = 'btn-secondary';
+        tutBtn.textContent = '🧭 重播新手教學';
+        tutBtn.onclick = () => {
+          this.closeModal();
+          this.cb.onReplayTutorial();
+        };
         const muteBtn = document.createElement('button');
         muteBtn.className = 'btn-secondary';
         muteBtn.textContent = state.isMuted ? '🔇 已靜音（點擊恢復）' : '🔊 音效開啟（點擊靜音）';
@@ -539,8 +677,115 @@ export class HUDManager {
           this.closeModal();
           this.cb.onResetSave();
         };
-        botRow.append(muteBtn, resetBtn);
+        botRow.append(saveBtn, tutBtn, muteBtn, resetBtn);
         container.appendChild(botRow);
+      }
+    );
+  }
+
+  openJobsModal(opts: {
+    jobs: Array<{
+      id: string;
+      code: string;
+      titleZh: string;
+      locationZh: string;
+      rewardLabel: string;
+      completed: boolean;
+      active: boolean;
+    }>;
+    photoSpots: Array<{ id: string; nameZh: string; district: string; found: boolean }>;
+  }): void {
+    const foundCount = opts.photoSpots.filter((p) => p.found).length;
+    this.openModalShell(
+      '街頭委託・霓虹打卡・三地過境指南',
+      `自由模式即時開工！已完成霓虹拍照打卡 ${foundCount}/${opts.photoSpots.length}（每個打卡點獎 HK$800）。`,
+      (container) => {
+        const jTitle = document.createElement('div');
+        jTitle.className = 'job-section-title';
+        jTitle.textContent = '🔥 街頭即時委託（點擊即刻接單）';
+        container.appendChild(jTitle);
+
+        const jList = document.createElement('div');
+        jList.className = 'job-list';
+        for (const job of opts.jobs) {
+          const card = document.createElement('div');
+          card.className = 'job-card';
+          const info = document.createElement('div');
+          info.className = 'job-info';
+          info.innerHTML = `<b>[${job.code}] ${job.titleZh}${job.completed ? ' ✅' : ''}</b><small>${job.locationZh} · 酬勞 ${job.rewardLabel}</small>`;
+          const btn = document.createElement('button');
+          btn.className = job.active ? 'btn-secondary' : 'btn-primary';
+          btn.style.whiteSpace = 'nowrap';
+          btn.style.padding = '7px 12px';
+          btn.style.fontSize = '12px';
+          btn.textContent = job.active ? '進行中' : '立即接單';
+          btn.disabled = job.active;
+          btn.onclick = () => {
+            this.closeModal();
+            this.cb.onStartJob(job.id);
+          };
+          card.append(info, btn);
+          jList.appendChild(card);
+        }
+        container.appendChild(jList);
+
+        const pTitle = document.createElement('div');
+        pTitle.className = 'job-section-title';
+        pTitle.textContent = `📸 維港與澳門霓虹拍照打卡點（${foundCount}/${opts.photoSpots.length}｜雷達粉紅點）`;
+        container.appendChild(pTitle);
+
+        const pGrid = document.createElement('div');
+        pGrid.className = 'photo-grid';
+        for (const spot of opts.photoSpots) {
+          const chip = document.createElement('div');
+          chip.className = `photo-chip${spot.found ? ' found' : ''}`;
+          chip.textContent = `${spot.found ? '✅ ' : '📍 '}${spot.district} · ${spot.nameZh.replace('【拍照打卡】', '')}`;
+          pGrid.appendChild(chip);
+        }
+        container.appendChild(pGrid);
+
+        const tTitle = document.createElement('div');
+        tTitle.className = 'job-section-title';
+        tTitle.textContent = '🌉 三地開放過境主軸（港 → 澳 → 台）';
+        container.appendChild(tTitle);
+
+        const travelHint = document.createElement('div');
+        travelHint.style.fontSize = '12px';
+        travelHint.style.color = '#b2c4da';
+        travelHint.style.lineHeight = '1.6';
+        travelHint.innerHTML =
+          '• <b>香港 → 澳門</b>：經港珠澳大橋直駛、由大澳搭「大飛」公海偷渡，或點左下切 <b>2 喪彪</b> 直抵澳門。<br/>' +
+          '• <b>香港 → 台灣</b>：去赤鱲角機場口岸過關飛桃園（重慶大廈可辦假護照），或切 <b>3 文濤</b> 直赴台北。<br/>' +
+          '• <b>消星匿蹤</b>：按 M 戴口罩避天眼、跳上叮叮電車／天星小輪慢活消星，或入車房噴漆降 50 熱度。';
+        container.appendChild(travelHint);
+      }
+    );
+  }
+
+  openChangelogModal(): void {
+    this.openModalShell(
+      '開發進度與更新日誌（v0.2 霓虹雨夜大升級）',
+      '《霓虹三角》持續打磨中，以下為最新預覽版重點升級：',
+      (container) => {
+        const list = document.createElement('div');
+        list.style.fontSize = '12.5px';
+        list.style.lineHeight = '1.7';
+        list.style.color = '#d2e2f4';
+        list.innerHTML =
+          '<b>✨ 霓虹雨夜氛圍與維港天際線</b><br/>' +
+          '• 預設開場升級為 21:30 微雨夜景，濕地車燈反光＋雨絲＋城市燈光霧化（日間模式隨時可切）<br/>' +
+          '• 全新直排繁體中文屈管霓虹招牌（大押、海鮮酒家、冰室、麻雀館等）配金屬支架<br/>' +
+          '• 中銀 X 形燈帶、IFC、ICC、灣仔會展、中環中心變色頂冠夜景輪廓<br/>' +
+          '• 實景航拍 3D 夜間發光窗格著色器＋清理近景浮動低模碎片<br/><br/>' +
+          '<b>📱 手機友善與新手引導</b><br/>' +
+          '• 首次自由模式 4 步互動導引（上車 → 行駛 → 切主角 → 電台／任務）<br/>' +
+          '• 新增直向「請打橫手機」提示與嘗試鎖定橫向全螢幕按鈕<br/>' +
+          '• 主選單與設定即時切換低／中／高畫質（手機自動預設中畫質流暢運行）<br/><br/>' +
+          '<b>🎯 自由模式玩法與存檔強化</b><br/>' +
+          '• 新增中環→灣仔深夜速遞、維港雨夜飆車、旺角追截及 6 大霓虹拍照打卡點<br/>' +
+          '• 強化 7 台電台合成編曲、城市夜環境音與濕地胎噪<br/>' +
+          '• 主選單「繼續上次存檔」清楚顯示上次主角、街道位置與金額';
+        container.appendChild(list);
       }
     );
   }
@@ -595,6 +840,7 @@ export class HUDManager {
       isTaiwan: boolean;
       weatherLabel: string;
       timeOfDay: number;
+      fps: number;
       drawCalls: number;
       inVehicle: boolean;
       vehicleName: string;
@@ -609,6 +855,7 @@ export class HUDManager {
       mission: ActiveMissionRuntime | null;
       activeCall: IncomingCall | null;
       aiming: boolean;
+      wantedCoolingDown?: boolean;
     }
   ): void {
     if (this.toastTimer > 0) {
@@ -638,6 +885,13 @@ export class HUDManager {
     }
 
     const tags: string[] = [];
+    if (opts.wanted.stars > 0) {
+      tags.push(
+        opts.wantedCoolingDown
+          ? '<span class="alert-tag info">匿蹤消星中</span>'
+          : '<span class="alert-tag danger">警方追截中</span>'
+      );
+    }
     if (opts.protag.wearingMask) tags.push('<span class="alert-tag info">已戴口罩</span>');
     if (opts.wanted.jammerRemainingSec > 0)
       tags.push(`<span class="alert-tag info">干擾器 ${Math.ceil(opts.wanted.jammerRemainingSec)}s</span>`);
@@ -662,6 +916,9 @@ export class HUDManager {
     const hh = Math.floor(opts.timeOfDay).toString().padStart(2, '0');
     const mm = Math.floor((opts.timeOfDay % 1) * 60).toString().padStart(2, '0');
     this.elClockLabel.textContent = `${hh}:${mm}`;
+    if (this.elFpsLabel) {
+      this.elFpsLabel.textContent = `${Math.round(opts.fps)} FPS`;
+    }
     this.elDcLabel.textContent = `DC ${opts.drawCalls}`;
 
     // HP & Ability Bars + Active protagonist tab (cached buttons, updated only on switch)
@@ -683,13 +940,17 @@ export class HUDManager {
       }
     }
 
-    // Interaction prompt
+    // Interaction prompt + contextual pulse on mobile touch buttons
     if (opts.promptText) {
       this.elPrompt.textContent = opts.promptText;
       this.elPrompt.classList.remove('hidden');
     } else {
       this.elPrompt.classList.add('hidden');
     }
+    const nearVehiclePrompt = Boolean(opts.promptText && opts.promptText.startsWith('[F]'));
+    const nearInteractPrompt = Boolean(opts.promptText && opts.promptText.startsWith('[E]'));
+    this.elTouchEnter?.classList.toggle('tbtn-pulse', nearVehiclePrompt);
+    this.elTouchInteract?.classList.toggle('tbtn-pulse', nearInteractPrompt);
 
     // Vehicle panel
     if (opts.inVehicle) {
@@ -736,11 +997,37 @@ export class HUDManager {
     document.getElementById('btn-menu-freeroam')?.addEventListener('click', () => this.cb.onStartFreeRoam());
     document.getElementById('btn-menu-prologue')?.addEventListener('click', () => this.cb.onStartPrologue());
     document.getElementById('btn-menu-continue')?.addEventListener('click', () => this.cb.onContinueSave());
+    document.getElementById('btn-menu-changelog')?.addEventListener('click', () => this.openChangelogModal());
+    document.getElementById('btn-tutorial-skip')?.addEventListener('click', () => this.cb.onTutorialSkip());
+    document.getElementById('btn-jobs')?.addEventListener('click', () => this.cb.onOpenJobs());
     document.getElementById('btn-pause')?.addEventListener('click', () => this.cb.onOpenSettings());
     document.getElementById('radar-click-switch')?.addEventListener('click', () => this.cb.onCycleProtagonist());
     document.getElementById('btn-call-accept')?.addEventListener('click', () => this.cb.onAcceptCall());
     document.getElementById('btn-call-reject')?.addEventListener('click', () => this.cb.onRejectCall());
+    this.elRadioTicker.addEventListener('click', () => this.cb.onCycleRadio());
     this.elPrompt.addEventListener('click', () => this.cb.onInteractClick());
+
+    // Main Menu live weather & quality preview pills
+    document.querySelectorAll<HTMLButtonElement>('[data-menu-weather]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const w = btn.dataset.menuWeather as WeatherMode;
+        if (!w) return;
+        document.querySelectorAll<HTMLButtonElement>('[data-menu-weather]').forEach((b) =>
+          b.classList.toggle('active', b === btn)
+        );
+        this.cb.onSetWeather(w);
+      });
+    });
+    document.querySelectorAll<HTMLButtonElement>('[data-menu-quality]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const q = btn.dataset.menuQuality as QualityPreset;
+        if (!q) return;
+        document.querySelectorAll<HTMLButtonElement>('[data-menu-quality]').forEach((b) =>
+          b.classList.toggle('active', b === btn)
+        );
+        this.cb.onSetQuality(q);
+      });
+    });
 
     document.querySelectorAll<HTMLButtonElement>('.protag-tab').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -750,7 +1037,7 @@ export class HUDManager {
     });
 
     // Touch action buttons (stopPropagation so canvas look-drag never steals button touches)
-    const bindHold = (id: string, key: 'fire' | 'aim' | 'handbrake') => {
+    const bindHold = (id: string, key: 'fire' | 'aim' | 'handbrake' | 'nos') => {
       const el = document.getElementById(id);
       if (!el) return;
       const down = (e: Event) => {
@@ -774,8 +1061,9 @@ export class HUDManager {
 
     bindHold('tbtn-fire', 'fire');
     bindHold('tbtn-aim', 'aim');
+    bindHold('tbtn-nos', 'nos');
 
-    const bindTap = (id: string, action: 'enterExit' | 'interact' | 'ability') => {
+    const bindTap = (id: string, action: 'enterExit' | 'interact' | 'ability' | 'radioCycle') => {
       const el = document.getElementById(id);
       if (!el) return;
       el.addEventListener(
@@ -795,6 +1083,7 @@ export class HUDManager {
     bindTap('tbtn-enter', 'enterExit');
     bindTap('tbtn-interact', 'interact');
     bindTap('tbtn-ability', 'ability');
+    bindTap('tbtn-radio', 'radioCycle');
   }
 
   private bindTouchJoystick(): void {

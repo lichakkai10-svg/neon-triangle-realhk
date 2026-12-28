@@ -103,9 +103,10 @@ export class HK3DTilesStreamer {
   private lastGroundSampleY: number | null = null;
   private hybridUniforms = {
     uPlayerPos: { value: new THREE.Vector3(242, 0, 29) },
-    uHideRadius: { value: 88.0 },
-    uHideHeight: { value: 3.8 },
-    uFadeBand: { value: 18.0 },
+    uHideRadius: { value: 82.0 },
+    uHideHeight: { value: 5.6 },
+    uFadeBand: { value: 16.0 },
+    uNightFactor: { value: 0.85 },
   };
   private onLiveStateChange?: (live: boolean, mode: HK3DTilesMode) => void;
 
@@ -154,14 +155,16 @@ export class HK3DTilesStreamer {
   }
 
   setDaylightFactor(day01: number): void {
-    const clamped = Math.max(0.28, Math.min(1.0, day01));
-    if (Math.abs(clamped - this.daylightFactor) < 0.03) return;
+    const clamped = Math.max(0.22, Math.min(1.0, day01));
+    if (Math.abs(clamped - this.daylightFactor) < 0.025) return;
     this.daylightFactor = clamped;
-    // Daylight = crisp 100% real photo color (#ffffff); Night = atmospheric cool moonlit tint
+    const night = Math.max(0, Math.min(1, (0.92 - clamped) / 0.65));
+    this.hybridUniforms.uNightFactor.value = night;
+    // Daylight = crisp 100% real photo color (#ffffff); Night = deep cool indigo base so synthesized HK window/neon lights pop
     this.tintColor.setRGB(
-      0.34 + 0.66 * clamped,
-      0.40 + 0.60 * clamped,
-      0.50 + 0.50 * clamped
+      0.20 + 0.80 * clamped,
+      0.26 + 0.74 * clamped,
+      0.40 + 0.60 * clamped
     );
     if (!this.tiles) return;
     this.tiles.group.traverse((obj) => {
@@ -275,12 +278,13 @@ export class HK3DTilesStreamer {
     });
 
     const uniforms = this.hybridUniforms;
-    mat.customProgramCacheKey = () => 'hk-hybrid-photomesh-v1';
+    mat.customProgramCacheKey = () => 'hk-hybrid-photomesh-neon-v2';
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uPlayerPos = uniforms.uPlayerPos;
       shader.uniforms.uHideRadius = uniforms.uHideRadius;
       shader.uniforms.uHideHeight = uniforms.uHideHeight;
       shader.uniforms.uFadeBand = uniforms.uFadeBand;
+      shader.uniforms.uNightFactor = uniforms.uNightFactor;
 
       shader.vertexShader = shader.vertexShader
         .replace(
@@ -302,7 +306,13 @@ uniform vec3 uPlayerPos;
 uniform float uHideRadius;
 uniform float uHideHeight;
 uniform float uFadeBand;
-varying vec3 vHybridWorldPos;`
+uniform float uNightFactor;
+varying vec3 vHybridWorldPos;
+float hkHash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}`
         )
         .replace(
           '#include <clipping_planes_fragment>',
@@ -311,9 +321,45 @@ varying vec3 vHybridWorldPos;`
   float dXZ = length(vHybridWorldPos.xz - uPlayerPos.xz);
   float relY = vHybridWorldPos.y - uPlayerPos.y;
   float radialKeep = smoothstep(uHideRadius - uFadeBand, uHideRadius, dXZ);
-  float heightKeep = smoothstep(uHideHeight - 1.0, uHideHeight + 1.0, relY);
+  float heightKeep = smoothstep(uHideHeight - 1.2, uHideHeight + 1.2, relY);
   if (max(radialKeep, heightKeep) < 0.35) discard;
 }`
+        )
+        .replace(
+          '#include <dithering_fragment>',
+          `if (uNightFactor > 0.02) {
+  // Synthesize crisp Hong Kong skyscraper night window bands & neon street bounce on streamed aerial facades
+  float wy = max(0.0, vHybridWorldPos.y);
+  float floorIdx = floor(wy / 3.2);
+  float floorFrac = fract(wy / 3.2);
+  float colCoord = (vHybridWorldPos.x + vHybridWorldPos.z) * 0.42;
+  float colIdx = floor(colCoord);
+  float colFrac = fract(colCoord);
+  float winMask = step(0.24, floorFrac) * step(floorFrac, 0.78) * step(0.18, colFrac) * step(colFrac, 0.82);
+  float rnd = hkHash21(vec2(colIdx, floorIdx));
+  float towerLit = step(0.46, rnd) * step(6.5, wy);
+  // Warm tungsten residential / cool office cyan / occasional Hong Kong neon pink-gold accents
+  vec3 winCol = rnd > 0.88
+    ? vec3(0.22, 0.92, 1.0)
+    : rnd > 0.78
+      ? vec3(1.0, 0.44, 0.68)
+      : vec3(1.0, 0.84, 0.56);
+  float luma = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));
+  // Avoid lighting flat bright roofs or dark trees; focus on vertical building surfaces
+  float facadeGate = smoothstep(0.04, 0.22, luma) * (1.0 - smoothstep(0.75, 0.98, luma));
+  // Street-level warm pink/cyan neon upward bounce on lower building podiums (5m–22m)
+  float streetBounce = exp(-abs(wy - 11.0) * 0.095);
+  float neonHue = hkHash21(floor(vHybridWorldPos.xz * 0.06));
+  vec3 bounceCol = mix(vec3(0.08, 0.72, 0.95), vec3(0.95, 0.24, 0.55), neonHue);
+  // Subtle skyline crown highlight on tall Central/Admiralty/Kowloon towers (> 110m)
+  float crownBand = smoothstep(115.0, 185.0, wy) * (0.28 + 0.25 * sin(wy * 0.18));
+  vec3 nightAdd =
+    winCol * winMask * towerLit * facadeGate * 0.78 +
+    bounceCol * streetBounce * 0.22 +
+    vec3(0.26, 0.76, 1.0) * crownBand * 0.28;
+  gl_FragColor.rgb += nightAdd * uNightFactor;
+}
+#include <dithering_fragment>`
         );
     };
 

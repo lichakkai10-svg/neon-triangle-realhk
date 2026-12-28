@@ -422,11 +422,25 @@ export function buildVehicleMesh(spec: VehicleSpec, colorOverride?: string): Bui
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       });
-      headlightCone = new THREE.Mesh(new THREE.PlaneGeometry(4.6, 13.5), beamMat);
+      headlightCone = new THREE.Mesh(new THREE.PlaneGeometry(5.2, 16.0), beamMat);
       headlightCone.rotation.x = -Math.PI / 2;
-      headlightCone.position.set(0, 0.13, halfL + 6.4);
+      headlightCone.position.set(0, 0.13, halfL + 7.6);
       headlightCone.userData.keepWithGLB = true;
       bodyGroup.add(headlightCone);
+
+      const tailReflectMat = new THREE.MeshBasicMaterial({
+        map: createRadialLightTex('rgba(255, 36, 68, 0.45)', 'rgba(255, 18, 52, 0.12)'),
+        transparent: true,
+        opacity: 0.62,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      const tailReflect = new THREE.Mesh(new THREE.PlaneGeometry(3.4, 5.4), tailReflectMat);
+      tailReflect.rotation.x = -Math.PI / 2;
+      tailReflect.position.set(0, 0.11, -halfL - 2.3);
+      tailReflect.userData.keepWithGLB = true;
+      bodyGroup.add(tailReflect);
     } else {
       // Standard sleek LED taillights
       for (const sx of [-W * 0.34, W * 0.34]) {

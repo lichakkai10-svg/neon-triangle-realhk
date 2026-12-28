@@ -953,4 +953,373 @@ button:active {
     font-size: 11px;
     gap: 6px;
   }
+  .menu-card {
+    padding: 18px 20px;
+    max-width: min(440px, 92vw);
+    max-height: 92vh;
+    overflow-y: auto;
+  }
+}
+
+/* Neon Landing Showcase Controls & Pills */
+.menu-card {
+  border-color: rgba(36, 210, 240, 0.28);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55), 0 0 36px rgba(36, 210, 240, 0.08);
+}
+
+.menu-title {
+  text-shadow: 0 0 22px rgba(36, 210, 240, 0.35), 0 0 38px rgba(255, 58, 136, 0.22);
+}
+
+.menu-features {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 14px;
+}
+
+.feat-pill {
+  font-size: 11px;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  color: #dce8f6;
+}
+
+.feat-pill.feat-neon {
+  background: linear-gradient(90deg, rgba(255, 56, 136, 0.28), rgba(36, 210, 240, 0.28));
+  border-color: rgba(36, 210, 240, 0.55);
+  color: #ffffff;
+}
+
+.menu-quick-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-bottom: 14px;
+  padding: 9px 10px;
+  background: rgba(8, 13, 22, 0.58);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 8px;
+}
+
+.quick-group {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.quick-label {
+  font-size: 11px;
+  font-weight: 700;
+  color: var(--text-muted);
+  min-width: 30px;
+}
+
+.pill-btn {
+  padding: 4px 9px;
+  font-size: 11.5px;
+  font-weight: 700;
+  background: rgba(255, 255, 255, 0.08);
+  color: #c8d6e8;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  border-radius: 6px;
+}
+
+.pill-btn.active {
+  background: rgba(36, 210, 240, 0.22);
+  border-color: var(--cyan);
+  color: #ffffff;
+  box-shadow: 0 0 12px rgba(36, 210, 240, 0.28);
+}
+
+.menu-footer-row {
+  margin-top: 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.link-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #b8dcff;
+  background: rgba(36, 210, 240, 0.1);
+  border: 1px solid rgba(36, 210, 240, 0.28);
+  border-radius: 6px;
+  text-decoration: none;
+}
+
+.link-btn:hover {
+  background: rgba(36, 210, 240, 0.22);
+  color: #fff;
+}
+
+/* Camera Shutter Flash */
+.shutter-flash {
+  position: fixed;
+  inset: 0;
+  z-index: 55;
+  background: rgba(255, 255, 255, 0.9);
+  pointer-events: none;
+  animation: shutterFade 0.42s ease-out forwards;
+}
+
+@keyframes shutterFade {
+  0% {
+    opacity: 0.92;
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+/* First-Time Interactive Tutorial Card */
+.tutorial-card {
+  pointer-events: auto;
+  background: rgba(11, 18, 30, 0.93);
+  border: 1px solid var(--cyan);
+  border-left: 4px solid #ff4298;
+  border-radius: 8px;
+  padding: 9px 12px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.48), 0 0 18px rgba(36, 210, 240, 0.18);
+}
+
+.tutorial-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.tutorial-badge {
+  font-size: 11px;
+  font-weight: 900;
+  color: var(--cyan);
+  letter-spacing: 0.05em;
+}
+
+.tutorial-skip {
+  padding: 2px 7px;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: var(--text-muted);
+  background: rgba(255, 255, 255, 0.09);
+  border-radius: 4px;
+}
+
+.tutorial-text {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: #eef6ff;
+  font-weight: 600;
+}
+
+/* Top-Right Street Jobs Button & Clickable Radio */
+.pill-hud-btn {
+  pointer-events: auto;
+  height: 34px;
+  padding: 0 11px;
+  background: linear-gradient(135deg, rgba(16, 46, 82, 0.92), rgba(22, 28, 44, 0.92));
+  color: #dff4ff;
+  border: 1px solid rgba(36, 210, 240, 0.45);
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.radio-ticker {
+  pointer-events: auto;
+  cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+
+.radio-ticker:hover {
+  border-color: var(--cyan);
+  color: #ffffff;
+}
+
+/* Prominent Mobile Touch Controls */
+.touch-joystick {
+  background: radial-gradient(circle, rgba(20, 32, 50, 0.56) 0%, rgba(10, 18, 30, 0.72) 100%);
+  border: 2px solid rgba(36, 210, 240, 0.55);
+  box-shadow: 0 4px 22px rgba(0, 0, 0, 0.45), inset 0 0 16px rgba(36, 210, 240, 0.16);
+}
+
+.touch-ring-arrows {
+  position: absolute;
+  inset: 12px;
+  border-radius: 50%;
+  border: 1px dashed rgba(255, 255, 255, 0.25);
+  pointer-events: none;
+}
+
+.tbtn {
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.42);
+  backdrop-filter: blur(4px);
+}
+
+.tbtn-xs {
+  height: 34px;
+  font-size: 11px;
+  background: rgba(18, 26, 40, 0.82);
+}
+
+.tbtn-enter {
+  border-color: rgba(242, 190, 66, 0.65);
+  background: rgba(44, 34, 14, 0.86);
+  color: #ffe89e;
+}
+
+.tbtn-interact {
+  border-color: rgba(36, 210, 240, 0.65);
+  background: rgba(12, 38, 52, 0.86);
+  color: #c8f7ff;
+}
+
+.tbtn-nos {
+  border-color: rgba(255, 82, 184, 0.65);
+  background: rgba(58, 16, 44, 0.86);
+  color: #ffc4e8;
+}
+
+.tbtn.tbtn-pulse {
+  animation: btnPulse 1.15s infinite ease-in-out;
+  box-shadow: 0 0 16px rgba(242, 190, 66, 0.7);
+  border-color: #ffe078;
+}
+
+@keyframes btnPulse {
+  0%,
+  100% {
+    transform: scale(1);
+  }
+  50% {
+    transform: scale(1.06);
+  }
+}
+
+/* Portrait Orientation Prompt ("請打橫手機") */
+.rotate-prompt {
+  position: fixed;
+  inset: 0;
+  z-index: 70;
+  background: rgba(7, 11, 20, 0.88);
+  backdrop-filter: blur(10px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.rotate-card {
+  width: min(360px, 100%);
+  padding: 24px 22px;
+  border-radius: 12px;
+  background: rgba(15, 22, 34, 0.96);
+  border: 1px solid rgba(36, 210, 240, 0.45);
+  text-align: center;
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.6);
+}
+
+.rotate-icon {
+  font-size: 40px;
+  margin-bottom: 10px;
+}
+
+.rotate-title {
+  margin: 0 0 8px;
+  font-size: 19px;
+  font-weight: 900;
+  color: var(--gold);
+}
+
+.rotate-desc {
+  margin: 0 0 18px;
+  font-size: 13px;
+  line-height: 1.55;
+  color: var(--text-muted);
+}
+
+.rotate-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.rotate-actions button {
+  text-align: center;
+}
+
+/* Job & Check-In Modal List */
+.job-section-title {
+  margin: 12px 0 7px;
+  font-size: 12.5px;
+  font-weight: 800;
+  color: var(--cyan);
+  letter-spacing: 0.04em;
+}
+
+.job-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.job-card {
+  padding: 10px 12px;
+  border-radius: 7px;
+  background: rgba(255, 255, 255, 0.06);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.job-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 12px;
+}
+
+.job-info b {
+  font-size: 13px;
+  color: #ffffff;
+}
+
+.job-info small {
+  color: var(--text-muted);
+}
+
+.photo-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 7px;
+}
+
+.photo-chip {
+  padding: 7px 9px;
+  border-radius: 6px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  font-size: 11.5px;
+  color: var(--text-muted);
+}
+
+.photo-chip.found {
+  background: rgba(255, 82, 184, 0.16);
+  border-color: rgba(255, 82, 184, 0.65);
+  color: #ffe4f5;
+  font-weight: 700;
 }

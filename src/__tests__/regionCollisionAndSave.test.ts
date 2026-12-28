@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { CollisionWorld } from '../physics/CollisionWorld';
 import { TAIWAN_SEVEN_CITIES } from '../regions/taiwan/TaiwanRegion';
-import { HK_MACAU_DISTRICTS } from '../regions/hkMacau/HKMacauData';
+import { HK_MACAU_DISTRICTS, HK_MACAU_ZONES } from '../regions/hkMacau/HKMacauData';
 import { MissionEngine } from '../systems/MissionEngine';
 import { SaveSystem } from '../core/SaveSystem';
 
@@ -44,7 +44,14 @@ describe('11-07 Regression Gates: Collisions, Regions, 8-Slot Missions & Save Re
     ]);
   });
 
-  it('persists active mission step and multi-currency wallet cleanly in localStorage', () => {
+  it('defaults to neon rainy night (21:30), migrates legacy v2 daytime defaults, and persists location/photos/tutorial', () => {
+    SaveSystem.clear();
+    const def = SaveSystem.createDefault();
+    expect(def.weather).toBe('rain_night');
+    expect(def.timeOfDay).toBe(21.5);
+    expect(def.tutorialCompleted).toBe(false);
+    expect(def.photoSpotsFound).toEqual([]);
+
     const engine = new MissionEngine();
     const run = engine.startMission('s1_berth8_prologue', 1);
     expect(run?.stepIndex).toBe(1);
@@ -54,6 +61,9 @@ describe('11-07 Regression Gates: Collisions, Regions, 8-Slot Missions & Save Re
     data.wallet.MOP = 6789;
     data.activeMissionId = 's1_berth8_prologue';
     data.activeMissionStep = 1;
+    data.lastLocationLabel = '灣仔・軒尼詩道';
+    data.photoSpotsFound = ['photo_central_harbour'];
+    data.tutorialCompleted = true;
     expect(SaveSystem.save(data)).toBe(true);
 
     const loaded = SaveSystem.load();
@@ -61,6 +71,34 @@ describe('11-07 Regression Gates: Collisions, Regions, 8-Slot Missions & Save Re
     expect(loaded.wallet.MOP).toBe(6789);
     expect(loaded.activeMissionId).toBe('s1_berth8_prologue');
     expect(loaded.activeMissionStep).toBe(1);
+    expect(loaded.lastLocationLabel).toBe('灣仔・軒尼詩道');
+    expect(loaded.photoSpotsFound).toEqual(['photo_central_harbour']);
+    expect(loaded.tutorialCompleted).toBe(true);
+
+    const summary = SaveSystem.getSummary();
+    expect(summary?.locationLabel).toBe('灣仔・軒尼詩道');
+    expect(summary?.photoCount).toBe(1);
+
+    // Legacy v2 sunny 14:30 default migrates cleanly to neon rainy night 21:30
+    window.localStorage.setItem(
+      'neon_triangle_save_v3_tri_osm',
+      JSON.stringify({ version: 2, weather: 'clear', timeOfDay: 14.5 })
+    );
+    const migrated = SaveSystem.load();
+    expect(migrated.weather).toBe('rain_night');
+    expect(migrated.timeOfDay).toBe(21.5);
     SaveSystem.clear();
+  });
+
+  it('provides free-roam street jobs and 6 iconic neon photo check-in spots', () => {
+    const engine = new MissionEngine();
+    expect(engine.getSpec('hk_central_delivery')).toBeDefined();
+    expect(engine.getSpec('hk_harbour_sprint')).toBeDefined();
+    expect(engine.getSpec('hk_mk_intercept')).toBeDefined();
+    const mkRun = engine.startMission('hk_mk_intercept', 0);
+    expect(mkRun?.killsRequired).toBe(3);
+
+    const photoSpots = HK_MACAU_ZONES.filter((z) => z.kind === 'photo_spot');
+    expect(photoSpots.length).toBe(6);
   });
 });

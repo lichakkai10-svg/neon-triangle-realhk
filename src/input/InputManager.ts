@@ -26,7 +26,8 @@ export type OneShotAction =
   | 'switchFai'
   | 'switchWentao'
   | 'acceptCall'
-  | 'rejectCall';
+  | 'rejectCall'
+  | 'openJobs';
 
 /**
  * Cross-platform input layer supporting desktop keyboard/mouse (Pointer Lock + right-drag)
@@ -184,6 +185,9 @@ export class InputManager {
           break;
         case 'KeyN':
           this.triggerAction('rejectCall');
+          break;
+        case 'KeyJ':
+          this.triggerAction('openJobs');
           break;
       }
     });

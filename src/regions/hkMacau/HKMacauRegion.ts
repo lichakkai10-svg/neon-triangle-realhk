@@ -55,6 +55,9 @@ export class HKMacauRegion implements IRegionDefinition {
   private ferryMesh: THREE.Group | null = null;
   private tramProgress = 0;
   private ferryProgress = 0;
+  private skylineGlowMats: Array<{ mat: THREE.MeshBasicMaterial; baseColor: THREE.Color }> = [];
+  private centerCrownMat: THREE.MeshBasicMaterial | null = null;
+  private skylineNightFactor = 1.0;
 
   constructor(textures: PBRTextureFactory) {
     this.textures = textures;
@@ -163,6 +166,26 @@ export class HKMacauRegion implements IRegionDefinition {
   applyEnvironmentTuning(roadRoughness: number, wetReflect: number, nightFactor: number): void {
     this.hkStreamer?.applyEnvironmentTuning(roadRoughness, wetReflect, nightFactor);
     this.macauStreamer?.applyEnvironmentTuning(roadRoughness, wetReflect, nightFactor);
+    this.skylineNightFactor = nightFactor;
+    const boost = 0.25 + nightFactor * 1.15;
+    for (const item of this.skylineGlowMats) {
+      item.mat.color.copy(item.baseColor).multiplyScalar(boost);
+      item.mat.opacity = 0.22 + nightFactor * 0.78;
+    }
+    if (this.waterMesh && this.waterMesh.material instanceof THREE.ShaderMaterial) {
+      const u = this.waterMesh.material.uniforms;
+      if (nightFactor > 0.5) {
+        u.uDeepColor.value.set('#050d1a');
+        u.uShallowColor.value.set('#0b2038');
+        u.uGlowA.value.set('#22e4ff');
+        u.uGlowB.value.set('#ff4d94');
+      } else {
+        u.uDeepColor.value.set('#0b2f4d');
+        u.uShallowColor.value.set('#18557c');
+        u.uGlowA.value.set('#80d4ff');
+        u.uGlowB.value.set('#ffe2a8');
+      }
+    }
   }
 
   streamAround(playerX: number, playerZ: number): void {
@@ -355,9 +378,12 @@ export class HKMacauRegion implements IRegionDefinition {
     const lotusDome = new THREE.Mesh(new THREE.SphereGeometry(22, 16, 12), goldMat);
     lotusDome.position.set(ox - 1600, 14, oz + 45);
     mGroup.add(lotusDome);
-    const lotusTower = new THREE.Mesh(new THREE.ConeGeometry(20, 118, 8), goldMat);
-    lotusTower.position.set(ox - 1600, 74, oz + 45);
-    mGroup.add(lotusTower);
+    const lotusLower = new THREE.Mesh(new THREE.CylinderGeometry(17, 11, 56, 12), goldMat);
+    lotusLower.position.set(ox - 1600, 52, oz + 45);
+    mGroup.add(lotusLower);
+    const lotusUpper = new THREE.Mesh(new THREE.CylinderGeometry(5, 17, 62, 12), goldMat);
+    lotusUpper.position.set(ox - 1600, 111, oz + 45);
+    mGroup.add(lotusUpper);
 
     // Ruins of St. Paul's Facade
     const stoneMat = new THREE.MeshStandardMaterial({ color: '#c8b89b', roughness: 0.85 });
@@ -468,19 +494,127 @@ export class HKMacauRegion implements IRegionDefinition {
     if (fasciaInst.instanceColor) fasciaInst.instanceColor.needsUpdate = true;
     root.add(canopyInst, glassInst, fasciaInst);
 
-    // Iconic glowing twin rooftop antennas atop Bank of China Tower (190, 303m, 300)
+    // Iconic Victoria Harbour Skyline Architectural Night Accents (BOC, Two IFC, The Center, HKCEC, ICC)
+    // Minimal draw calls, night-adaptive neon brightness, positioned at true 1:1 HK1980 coordinates!
+    const makeGlowMat = (hex: string): THREE.MeshBasicMaterial => {
+      const baseColor = new THREE.Color(hex);
+      const mat = new THREE.MeshBasicMaterial({
+        color: baseColor.clone().multiplyScalar(1.35),
+        transparent: true,
+        opacity: 0.95,
+        toneMapped: false,
+      });
+      this.skylineGlowMats.push({ mat, baseColor });
+      return mat;
+    };
+
+    const bocGlowMat = makeGlowMat('#8ee8ff');
+    const ifcGlowMat = makeGlowMat('#d8f2ff');
+    const iccGlowMat = makeGlowMat('#36d8ff');
+    const cecGlowMat = makeGlowMat('#ff6ca8');
+    const centerCrownMat = makeGlowMat('#ff48a8');
+    this.centerCrownMat = centerCrownMat;
+
+    // 1. Bank of China Tower (中銀大廈, x=190, z=300): twin rooftop spires + signature glowing X-bracing diagonals
     const spireMat = new THREE.MeshStandardMaterial({
       color: '#dce8f6',
       emissive: '#78d4ff',
-      emissiveIntensity: 1.5,
+      emissiveIntensity: 1.65,
       metalness: 0.7,
       roughness: 0.25,
     });
-    for (const ox of [-7, 7]) {
-      const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.9, 64, 8), spireMat);
-      mast.position.set(190 + ox, 335, 300);
-      root.add(mast);
+    const mastInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.35, 0.9, 64, 8), spireMat, 2);
+    const bd = new THREE.Object3D();
+    [-7, 7].forEach((ox, idx) => {
+      bd.position.set(190 + ox, 335, 300);
+      bd.rotation.set(0, 0, 0);
+      bd.scale.set(1, 1, 1);
+      bd.updateMatrix();
+      mastInst.setMatrixAt(idx, bd.matrix);
+    });
+    mastInst.instanceMatrix.needsUpdate = true;
+    root.add(mastInst);
+    const bocRibGeo = new THREE.BoxGeometry(1.1, 46, 1.1);
+    const bocMatrices: THREE.Matrix4[] = [];
+    for (const tierY of [110, 165, 220, 270]) {
+      for (const faceZ of [-24, 24]) {
+        for (const tilt of [-0.62, 0.62]) {
+          bd.position.set(190, tierY, 300 + faceZ);
+          bd.rotation.set(0, 0, tilt);
+          bd.scale.set(1, 1, 1);
+          bd.updateMatrix();
+          bocMatrices.push(bd.matrix.clone());
+        }
+      }
+      for (const faceX of [-24, 24]) {
+        for (const tilt of [-0.62, 0.62]) {
+          bd.position.set(190 + faceX, tierY, 300);
+          bd.rotation.set(tilt, 0, 0);
+          bd.scale.set(1, 1, 1);
+          bd.updateMatrix();
+          bocMatrices.push(bd.matrix.clone());
+        }
+      }
     }
+    const bocInst = new THREE.InstancedMesh(bocRibGeo, bocGlowMat, bocMatrices.length);
+    bocMatrices.forEach((m, idx) => bocInst.setMatrixAt(idx, m));
+    bocInst.instanceMatrix.needsUpdate = true;
+    root.add(bocInst);
+
+    // 2. Two IFC (國際金融中心二期, x=-25, z=-195, height ~415m): 8 vertical glowing corner/crown ribs + crown ring
+    const ifcRibGeo = new THREE.BoxGeometry(1.3, 395, 1.3);
+    const ifcInst = new THREE.InstancedMesh(ifcRibGeo, ifcGlowMat, 8);
+    const ifcAngles = [0, 1, 2, 3, 4, 5, 6, 7];
+    ifcAngles.forEach((k, idx) => {
+      const a = (k / 8) * Math.PI * 2;
+      bd.position.set(-25 + Math.cos(a) * 26, 205, -195 + Math.sin(a) * 26);
+      bd.rotation.set(0, a, 0);
+      bd.scale.set(1, k % 2 === 0 ? 1.0 : 0.92, 1);
+      bd.updateMatrix();
+      ifcInst.setMatrixAt(idx, bd.matrix);
+    });
+    ifcInst.instanceMatrix.needsUpdate = true;
+    root.add(ifcInst);
+
+    // 3. The Center (中環中心, x=-485, z=-45, height ~346m): iconic color-cycling neon crown rings + spire
+    const centerCrown = new THREE.Mesh(new THREE.TorusGeometry(19, 1.35, 8, 24), centerCrownMat);
+    centerCrown.rotation.x = Math.PI / 2;
+    centerCrown.position.set(-485, 312, -45);
+    root.add(centerCrown);
+    const centerSpire = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 1.4, 54, 8), centerCrownMat);
+    centerSpire.position.set(-485, 340, -45);
+    root.add(centerSpire);
+
+    // 4. HKCEC (香港會議展覽中心, Wan Chai Waterfront, x=1220, z=-255): gull-wing neon harbour roof ribbons
+    const cecRibGeo = new THREE.BoxGeometry(118, 1.6, 2.2);
+    const cecInst = new THREE.InstancedMesh(cecRibGeo, cecGlowMat, 3);
+    [-16, 0, 16].forEach((dz, idx) => {
+      bd.position.set(1220, 39 + (idx === 1 ? 6 : 0), -255 + dz);
+      bd.rotation.set(0, 0.08, idx === 1 ? 0 : (idx - 1) * 0.06);
+      bd.scale.set(idx === 1 ? 1.15 : 0.92, 1, 1);
+      bd.updateMatrix();
+      cecInst.setMatrixAt(idx, bd.matrix);
+    });
+    cecInst.instanceMatrix.needsUpdate = true;
+    root.add(cecInst);
+
+    // 5. ICC (環球貿易廣場, West Kowloon across Victoria Harbour, x=5, z=-2190, height ~484m): soaring media-wall light strips
+    const iccStripGeo = new THREE.BoxGeometry(2.8, 455, 2.8);
+    const iccInst = new THREE.InstancedMesh(iccStripGeo, iccGlowMat, 4);
+    [
+      [-32, -32],
+      [32, -32],
+      [-32, 32],
+      [32, 32],
+    ].forEach(([dx, dz], idx) => {
+      bd.position.set(5 + dx, 232, -2190 + dz);
+      bd.rotation.set(0, 0, 0);
+      bd.scale.set(1, 1, 1);
+      bd.updateMatrix();
+      iccInst.setMatrixAt(idx, bd.matrix);
+    });
+    iccInst.instanceMatrix.needsUpdate = true;
+    root.add(iccInst);
   }
 
   private buildSlowStealthTransit(root: THREE.Group): void {
@@ -530,6 +664,7 @@ export class HKMacauRegion implements IRegionDefinition {
       money_changer: '#ffd740',
       casino_boat: '#f5b041',
       apliu_tech: '#26c6da',
+      photo_spot: '#ff52b8',
     };
 
     const mat = new THREE.MeshBasicMaterial({
@@ -587,6 +722,10 @@ export class HKMacauRegion implements IRegionDefinition {
       (this.beaconInst.material as THREE.MeshBasicMaterial).opacity =
         0.58 + Math.sin(elapsed * 3.5) * 0.22;
     }
+    if (this.centerCrownMat && this.skylineNightFactor > 0.25) {
+      const hue = (elapsed * 0.06) % 1;
+      this.centerCrownMat.color.setHSL(hue, 0.92, 0.62).multiplyScalar(0.35 + this.skylineNightFactor * 1.15);
+    }
   }
 
   getDistrictAt(x: number, z: number) {
@@ -612,6 +751,8 @@ export class HKMacauRegion implements IRegionDefinition {
     this.macauGroup = null;
     this.saiVanUpperBarrier = null;
     this.fountainParticles = null;
+    this.skylineGlowMats = [];
+    this.centerCrownMat = null;
     this.beaconInst = null;
     this.tramMesh = null;
     this.ferryMesh = null;

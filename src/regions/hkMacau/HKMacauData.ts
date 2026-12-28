@@ -133,6 +133,14 @@ export const HK_MACAU_ZONES: InteractiveZone[] = [
   { id: 'm_mo_fengshui', regionId: 'hk-macau', kind: 'mission_start', nameZh: '【澳門開場】喪彪新馬路潑紅油破雀籠陣', nameEn: 'MACAU FENG SHUI RAID', x: MACAU_OFFSET_X - 1615, y: 0, z: MACAU_OFFSET_Z - 115, radius: 12, district: '新馬路', missionId: 'mo_fengshui_break' },
   { id: 'm_mo_guia', regionId: 'hk-macau', kind: 'mission_start', nameZh: '【澳門飆車】東望洋地下格蘭披治', nameEn: 'GUIA UNDERGROUND GP', x: MACAU_OFFSET_X - 1520, y: 0, z: MACAU_OFFSET_Z - 245, radius: 12, district: '東望洋賽道', missionId: 'mo_guia_race' },
   { id: 'm_nt_cargo', regionId: 'hk-macau', kind: 'mission_start', nameZh: '【新界灰區】屯門工業區高危運貨單', nameEn: 'TUEN MUN CARGO RUN', x: -18610, y: 0, z: -12270, radius: 14, district: '屯門工業區', missionId: 'nt_grey_cargo' },
+
+  // Iconic Neon Photo Check-In Spots (霓虹拍照打卡點・每點獎 HK$800)
+  { id: 'photo_central_harbour', regionId: 'hk-macau', kind: 'photo_spot', nameZh: '【拍照打卡】中環干諾道・維港霓虹海濱', nameEn: 'PHOTO SPOT: CENTRAL HARBOUR', x: 266, y: 0, z: -14, radius: 13, district: '中環' },
+  { id: 'photo_boc_plaza', regionId: 'hk-macau', kind: 'photo_spot', nameZh: '【拍照打卡】中銀大廈・幾何光影廣場', nameEn: 'PHOTO SPOT: BOC TOWER', x: 192, y: 0, z: 255, radius: 15, district: '中環・金鐘' },
+  { id: 'photo_wanchai_cec', regionId: 'hk-macau', kind: 'photo_spot', nameZh: '【拍照打卡】灣仔會展・維港海鷗天幕', nameEn: 'PHOTO SPOT: HKCEC HARBOUR', x: 1220, y: 0, z: -165, radius: 18, district: '灣仔' },
+  { id: 'photo_tst_promenade', regionId: 'hk-macau', kind: 'photo_spot', nameZh: '【拍照打卡】尖沙咀海濱・對岸港島天際線', nameEn: 'PHOTO SPOT: TST PROMENADE', x: 1225, y: 0, z: -1580, radius: 18, district: '尖沙咀' },
+  { id: 'photo_mk_neon', regionId: 'hk-macau', kind: 'photo_spot', nameZh: '【拍照打卡】旺角道・經典直排霓虹招牌街', nameEn: 'PHOTO SPOT: MONG KOK NEON', x: 1192, y: 0, z: -4352, radius: 15, district: '旺角' },
+  { id: 'photo_macau_ruins', regionId: 'hk-macau', kind: 'photo_spot', nameZh: '【拍照打卡】澳門大三巴牌坊・濠江夜色', nameEn: 'PHOTO SPOT: ST PAUL MACAU', x: MACAU_OFFSET_X - 1615, y: 0, z: MACAU_OFFSET_Z - 210, radius: 16, district: '大三巴' },
 ];
 
 export const HK_MACAU_CCTV: CCTVNode[] = [

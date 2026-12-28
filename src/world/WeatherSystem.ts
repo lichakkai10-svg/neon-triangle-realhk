@@ -61,8 +61,11 @@ export class WeatherSystem {
       side: THREE.BackSide,
       depthWrite: false,
       uniforms: {
-        uTopColor: { value: new THREE.Color('#131720') },
-        uHorizonColor: { value: new THREE.Color('#252b36') },
+        uTopColor: { value: new THREE.Color('#090d18') },
+        uHorizonColor: { value: new THREE.Color('#1c263b') },
+        uNeonGlowA: { value: new THREE.Color('#ff3678') },
+        uNeonGlowB: { value: new THREE.Color('#18c8e8') },
+        uNightStrength: { value: 1.0 },
       },
       vertexShader: `
         varying vec3 vLocalDir;
@@ -74,11 +77,21 @@ export class WeatherSystem {
       fragmentShader: `
         uniform vec3 uTopColor;
         uniform vec3 uHorizonColor;
+        uniform vec3 uNeonGlowA;
+        uniform vec3 uNeonGlowB;
+        uniform float uNightStrength;
         varying vec3 vLocalDir;
         void main() {
           float h = vLocalDir.y;
-          float t = clamp(pow(max(h, 0.0), 0.55), 0.0, 1.0);
+          float t = clamp(pow(max(h, 0.0), 0.52), 0.0, 1.0);
           vec3 col = mix(uHorizonColor, uTopColor, t);
+          // Subtle Hong Kong Victoria Harbour neon light-pollution mist hugging the lower overcast horizon at night
+          float horizonBand = exp(-abs(h - 0.04) * 7.5);
+          float az = atan(vLocalDir.z, vLocalDir.x);
+          float pinkWave = 0.5 + 0.5 * sin(az * 2.0 + 0.8);
+          float cyanWave = 0.5 + 0.5 * cos(az * 3.0 - 0.6);
+          vec3 cityMist = uNeonGlowA * (pinkWave * 0.22) + uNeonGlowB * (cyanWave * 0.24);
+          col += cityMist * horizonBand * uNightStrength;
           gl_FragColor = vec4(col, 1.0);
         }
       `,
@@ -88,7 +101,7 @@ export class WeatherSystem {
     this.scene.add(this.skyDome);
 
     // 2. Fog
-    this.fog = new THREE.FogExp2('#1d222c', WEATHER_PROFILES.rain_night.fogDensity);
+    this.fog = new THREE.FogExp2('#131b29', WEATHER_PROFILES.rain_night.fogDensity);
     this.scene.fog = this.fog;
 
     // 3. Lights (strictly <= 2 shadow-casting directional lights!)
@@ -263,31 +276,34 @@ export class WeatherSystem {
     const nightFactor = isDay ? Math.max(0, 1 - Math.max(0, sunElev) * 1.4) : 1.0;
 
     if (this.mode === 'typhoon_t8') {
-      this.skyMat.uniforms.uTopColor.value.set('#141820');
-      this.skyMat.uniforms.uHorizonColor.value.set('#262c35');
-      this.fog.color.set('#1f252e');
-      this.hemiLight.color.set('#5a6d86');
-      this.hemiLight.groundColor.set('#1d222b');
-      this.hemiLight.intensity = 0.56;
-      this.mainShadowLight.intensity = 0.65;
+      this.skyMat.uniforms.uTopColor.value.set('#0e131c');
+      this.skyMat.uniforms.uHorizonColor.value.set('#1f2836');
+      this.skyMat.uniforms.uNightStrength.value = 0.72;
+      this.fog.color.set('#171f2b');
+      this.hemiLight.color.set('#5c7698');
+      this.hemiLight.groundColor.set('#181f2b');
+      this.hemiLight.intensity = 0.58;
+      this.mainShadowLight.intensity = 0.68;
       this.mainShadowLight.color.set('#9ab3cc');
     } else if (this.mode === 'rain_night' || nightFactor > 0.72) {
-      // Deep overcast gray night sky (no stars, no white panel)
-      this.skyMat.uniforms.uTopColor.value.set('#12161e');
-      this.skyMat.uniforms.uHorizonColor.value.set('#232934');
-      this.fog.color.set('#1b212b');
-      this.hemiLight.color.set('#6d85ab');
-      this.hemiLight.groundColor.set('#1e232e');
-      this.hemiLight.intensity = 0.66;
-      this.mainShadowLight.intensity = 0.95;
-      this.mainShadowLight.color.set('#a8c4e8');
+      // Deep Hong Kong overcast neon night sky (no stars, no white panel, subtle harbour mist)
+      this.skyMat.uniforms.uTopColor.value.set('#080d18');
+      this.skyMat.uniforms.uHorizonColor.value.set('#1a253a');
+      this.skyMat.uniforms.uNightStrength.value = 1.0;
+      this.fog.color.set('#121a29');
+      this.hemiLight.color.set('#5e84b8');
+      this.hemiLight.groundColor.set('#1a2030');
+      this.hemiLight.intensity = 0.62;
+      this.mainShadowLight.intensity = 0.92;
+      this.mainShadowLight.color.set('#98c2f0');
     } else if (nightFactor > 0.25) {
       // Golden dusk / dawn over Victoria Harbour
-      this.skyMat.uniforms.uTopColor.value.set('#2c3c5a');
+      this.skyMat.uniforms.uTopColor.value.set('#263656');
       this.skyMat.uniforms.uHorizonColor.value.set('#cf7d52');
-      this.fog.color.set('#5a4b52');
+      this.skyMat.uniforms.uNightStrength.value = 0.35;
+      this.fog.color.set('#4c414d');
       this.hemiLight.color.set('#e8a77e');
-      this.hemiLight.groundColor.set('#3d353c');
+      this.hemiLight.groundColor.set('#38303b');
       this.hemiLight.intensity = 0.9;
       this.mainShadowLight.intensity = 1.85;
       this.mainShadowLight.color.set('#ffb980');
@@ -295,6 +311,7 @@ export class WeatherSystem {
       // Crisp sunlit Hong Kong afternoon sky
       this.skyMat.uniforms.uTopColor.value.set('#2c72d4');
       this.skyMat.uniforms.uHorizonColor.value.set('#b8dcf8');
+      this.skyMat.uniforms.uNightStrength.value = 0.0;
       this.fog.color.set('#c4dff5');
       this.hemiLight.color.set('#d4ebff');
       this.hemiLight.groundColor.set('#7a848f');

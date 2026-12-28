@@ -10,6 +10,8 @@ export class AudioSystem {
   private engineOsc: OscillatorNode | null = null;
   private engineGain: GainNode | null = null;
   private rainGain: GainNode | null = null;
+  private cityAmbGain: GainNode | null = null;
+  private tireHissGain: GainNode | null = null;
   private sirenOsc: OscillatorNode | null = null;
   private sirenGain: GainNode | null = null;
   private radioTimer = 0;
@@ -34,7 +36,7 @@ export class AudioSystem {
     try {
       this.ctx = new AudioCtx();
       this.masterGain = this.ctx.createGain();
-      this.masterGain.gain.value = 0.32;
+      this.masterGain.gain.value = 0.34;
       this.masterGain.connect(this.ctx.destination);
 
       // Continuous engine tone
@@ -43,7 +45,7 @@ export class AudioSystem {
       this.engineOsc.frequency.value = 52;
       const engineFilter = this.ctx.createBiquadFilter();
       engineFilter.type = 'lowpass';
-      engineFilter.frequency.value = 260;
+      engineFilter.frequency.value = 280;
       this.engineGain = this.ctx.createGain();
       this.engineGain.gain.value = 0;
       this.engineOsc.connect(engineFilter);
@@ -51,25 +53,56 @@ export class AudioSystem {
       this.engineGain.connect(this.masterGain);
       this.engineOsc.start();
 
-      // Continuous rain noise loop
+      // Shared white-noise buffer for rain patter, city ambient air & wet tire hiss
       const bufSize = this.ctx.sampleRate * 2;
       const noiseBuf = this.ctx.createBuffer(1, bufSize, this.ctx.sampleRate);
       const data = noiseBuf.getChannelData(0);
       for (let i = 0; i < bufSize; i++) {
         data[i] = (Math.random() * 2 - 1) * 0.5;
       }
+
+      // Rain patter loop
       const rainSrc = this.ctx.createBufferSource();
       rainSrc.buffer = noiseBuf;
       rainSrc.loop = true;
       const rainFilter = this.ctx.createBiquadFilter();
       rainFilter.type = 'bandpass';
-      rainFilter.frequency.value = 1100;
+      rainFilter.frequency.value = 1250;
+      rainFilter.Q.value = 0.8;
       this.rainGain = this.ctx.createGain();
       this.rainGain.gain.value = 0;
       rainSrc.connect(rainFilter);
       rainFilter.connect(this.rainGain);
       this.rainGain.connect(this.masterGain);
       rainSrc.start();
+
+      // Distant Victoria Harbour & Hong Kong street night ambience (warm low-pass urban hum)
+      const citySrc = this.ctx.createBufferSource();
+      citySrc.buffer = noiseBuf;
+      citySrc.loop = true;
+      const cityFilter = this.ctx.createBiquadFilter();
+      cityFilter.type = 'lowpass';
+      cityFilter.frequency.value = 210;
+      this.cityAmbGain = this.ctx.createGain();
+      this.cityAmbGain.gain.value = 0.045;
+      citySrc.connect(cityFilter);
+      cityFilter.connect(this.cityAmbGain);
+      this.cityAmbGain.connect(this.masterGain);
+      citySrc.start();
+
+      // Wet-road tire spray hiss when driving fast in rain
+      const tireSrc = this.ctx.createBufferSource();
+      tireSrc.buffer = noiseBuf;
+      tireSrc.loop = true;
+      const tireFilter = this.ctx.createBiquadFilter();
+      tireFilter.type = 'highpass';
+      tireFilter.frequency.value = 1800;
+      this.tireHissGain = this.ctx.createGain();
+      this.tireHissGain.gain.value = 0;
+      tireSrc.connect(tireFilter);
+      tireFilter.connect(this.tireHissGain);
+      this.tireHissGain.connect(this.masterGain);
+      tireSrc.start();
 
       // Police siren tone
       this.sirenOsc = this.ctx.createOscillator();
@@ -88,7 +121,7 @@ export class AudioSystem {
   setMuted(muted: boolean): void {
     this.muted = muted;
     if (this.masterGain && this.ctx) {
-      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.32, this.ctx.currentTime, 0.05);
+      this.masterGain.gain.setTargetAtTime(muted ? 0 : 0.34, this.ctx.currentTime, 0.05);
     }
   }
 
@@ -103,6 +136,7 @@ export class AudioSystem {
 
   cycleRadio(): string {
     this.stationIdx = (this.stationIdx + 1) % (RADIO_STATIONS.length + 1);
+    this.radioBeat = 0;
     return this.getRadioLabel();
   }
 
@@ -143,7 +177,16 @@ export class AudioSystem {
     }
 
     if (this.rainGain) {
-      this.rainGain.gain.setTargetAtTime(rainIntensity * 0.11, now, 0.2);
+      this.rainGain.gain.setTargetAtTime(rainIntensity * 0.13, now, 0.2);
+    }
+
+    if (this.cityAmbGain) {
+      this.cityAmbGain.gain.setTargetAtTime(inVehicle ? 0.032 : 0.052, now, 0.25);
+    }
+
+    if (this.tireHissGain) {
+      const spray = inVehicle && !isBoat && rainIntensity > 0 ? Math.min(1, speedKmh / 110) * rainIntensity * 0.075 : 0;
+      this.tireHissGain.gain.setTargetAtTime(spray, now, 0.1);
     }
 
     if (this.sirenOsc && this.sirenGain) {
@@ -157,34 +200,65 @@ export class AudioSystem {
       }
     }
 
-    // Subtle procedural radio synth groove while driving
+    // Richer station-specific multi-voice synthwave / jazz / cantopop radio groove while driving
     if (inVehicle && this.stationIdx < RADIO_STATIONS.length) {
       const st = RADIO_STATIONS[this.stationIdx];
-      const beatSec = 60 / st.bpm;
+      const beatSec = 60 / st.bpm / 2; // 8th-note grid for lively grooves
       this.radioTimer += dt;
       if (this.radioTimer >= beatSec) {
         this.radioTimer -= beatSec;
-        this.radioBeat = (this.radioBeat + 1) % 8;
-        const intervals = [1, 1.189, 1.335, 1.498, 1.335, 1.189, 1.0, 0.891];
-        const freq = st.rootHz * intervals[this.radioBeat] * Math.max(0.6, timeScale);
-        this.playRadioNote(freq, beatSec * 0.65);
+        this.radioBeat = (this.radioBeat + 1) % 16;
+        const scaleMults =
+          st.id === 'macau_fm'
+            ? [1, 1.189, 1.335, 1.498, 1.782, 1.498, 1.335, 1.189] // Smooth jazz minor-7th
+            : st.id === 'mongkok_synth'
+              ? [1, 1, 1.189, 1.498, 1.335, 1.189, 0.891, 1.0] // Dark neon synthwave arpeggio
+              : st.id === 'taipei_rock'
+                ? [1, 1.335, 1.498, 1.498, 1.335, 1.189, 1.0, 1.498] // Driving rock fifths
+                : [1, 1.122, 1.26, 1.498, 1.682, 1.498, 1.26, 1.122]; // Classic HK pentatonic vibe
+        const step = scaleMults[this.radioBeat % scaleMults.length];
+        const ts = Math.max(0.6, timeScale);
+        if (this.radioBeat % 2 === 0) {
+          this.playRadioVoice(st.rootHz * step * ts, beatSec * 1.45, st.id === 'mongkok_synth' ? 'triangle' : 'sine', 0.032);
+        }
+        // Deep bass pulse on quarter beats
+        if (this.radioBeat % 4 === 0) {
+          const bassRoot = this.radioBeat === 8 || this.radioBeat === 12 ? st.rootHz * 0.445 : st.rootHz * 0.5;
+          this.playRadioVoice(bassRoot * ts, beatSec * 2.2, 'triangle', 0.042);
+        }
       }
     }
   }
 
-  private playRadioNote(freq: number, dur: number): void {
+  private playRadioVoice(freq: number, dur: number, wave: OscillatorType, vol: number): void {
     if (!this.ctx || !this.masterGain || this.muted) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
-    osc.type = 'sine';
+    osc.type = wave;
     osc.frequency.value = freq;
-    gain.gain.setValueAtTime(0.035, now);
+    gain.gain.setValueAtTime(vol, now);
     gain.gain.exponentialRampToValueAtTime(0.001, now + dur);
     osc.connect(gain);
     gain.connect(this.masterGain);
     osc.start(now);
     osc.stop(now + dur);
+  }
+
+  playShutter(): void {
+    if (!this.ctx || !this.masterGain || this.muted) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    const gain = this.ctx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(1450, now);
+    osc.frequency.exponentialRampToValueAtTime(280, now + 0.045);
+    gain.gain.setValueAtTime(0.16, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
+    osc.connect(gain);
+    gain.connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.06);
   }
 
   playShot(kind: 'silenced' | 'shotgun' | 'rifle' | 'stool'): void {

@@ -28,36 +28,92 @@
   <body>
     <canvas id="game-canvas" aria-label="霓虹三角 3D 畫面"></canvas>
 
-    <!-- Ability / Focus Screen Vignettes -->
+    <!-- Ability / Focus Screen Vignettes & Camera Shutter Flash -->
     <div id="fx-vignette" class="fx-vignette hidden"></div>
+    <div id="shutter-flash" class="shutter-flash hidden"></div>
     <div id="crosshair" class="crosshair hidden"></div>
 
-    <!-- Cinematic 3D Main Menu Overlay -->
+    <!-- Mobile Portrait Landscape Prompt (dismissible for iOS Safari compatibility) -->
+    <div id="rotate-prompt" class="rotate-prompt hidden" role="dialog" aria-label="建議橫向遊玩">
+      <div class="rotate-card">
+        <div class="rotate-icon" aria-hidden="true">📱↻</div>
+        <h2 class="rotate-title">建議請打橫手機遊玩</h2>
+        <p class="rotate-desc">橫向模式視野更闊，維港霓虹夜景同雙手虛擬搖桿操控都會順手好多。</p>
+        <div class="rotate-actions">
+          <button id="btn-lock-landscape" class="btn-primary">嘗試鎖定橫向全螢幕</button>
+          <button id="btn-dismiss-rotate" class="btn-secondary">繼續直向遊玩</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Cinematic 3D Main Menu / Landing Showcase Overlay -->
     <section id="main-menu" class="main-menu" aria-label="主選單">
       <div class="menu-card">
-        <p class="menu-eyebrow">實機畫面 · 開發中版本 · 香港・澳門・台灣</p>
+        <p class="menu-eyebrow">霓虹雨夜實機畫面 · 開發中預覽版 · 香港・澳門・台灣</p>
         <h1 class="menu-title">霓虹三角</h1>
-        <p class="menu-sub">NEON TRIANGLE — 行出去，條街就係你嘅</p>
+        <p class="menu-sub">NEON TRIANGLE — 落雨嘅維港夜晚，條街就係你嘅</p>
+
+        <div class="menu-features" aria-label="核心賣點">
+          <span class="feat-pill feat-neon">霓虹微雨夜景</span>
+          <span class="feat-pill">三地開放：港・澳・台</span>
+          <span class="feat-pill">三主角即時切換</span>
+          <span class="feat-pill">港靠左／台靠右行駛</span>
+        </div>
+
+        <div class="menu-quick-controls">
+          <div class="quick-group">
+            <span class="quick-label">氣氛</span>
+            <button data-menu-weather="rain_night" class="pill-btn active">微雨夜景</button>
+            <button data-menu-weather="clear" class="pill-btn">晴朗日間</button>
+            <button data-menu-weather="typhoon_t8" class="pill-btn">八號風球</button>
+          </div>
+          <div class="quick-group">
+            <span class="quick-label">畫質</span>
+            <button data-menu-quality="low" class="pill-btn">低（省電）</button>
+            <button data-menu-quality="medium" class="pill-btn">中（手機）</button>
+            <button data-menu-quality="high" class="pill-btn">高（HDR）</button>
+          </div>
+        </div>
+
         <div class="menu-actions">
-          <button id="btn-menu-freeroam" class="btn-primary">自由模式開玩（中環起步）</button>
+          <button id="btn-menu-freeroam" class="btn-primary">自由模式開玩（中環微雨夜景起步）</button>
           <button id="btn-menu-prologue" class="btn-accent">直接開序章：葵涌第 8 泊位血色交收</button>
           <button id="btn-menu-continue" class="btn-secondary hidden">繼續上次存檔</button>
         </div>
+
+        <div class="menu-footer-row">
+          <button id="btn-menu-changelog" class="link-btn">📋 開發進度與更新日誌</button>
+          <a
+            href="https://github.com/lichakkai10-svg/neon-triangle-realhk"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="link-btn"
+            >GitHub 專案頁 ↗</a
+          >
+        </div>
+
         <div class="menu-hints">
           <span>WASD 移動／駕車</span>
           <span>F 上落／搶車</span>
-          <span>E 互動／入室內</span>
-          <span>Q 主角特技</span>
-          <span>1/2/3 或點雷達切主角</span>
-          <span>M 口罩・G 干擾器・R 電台・ESC 設定</span>
+          <span>E 互動／打卡</span>
+          <span>J 街頭任務板</span>
+          <span>1/2/3 切主角</span>
+          <span>R 電台・Q 特技・ESC 設定</span>
         </div>
       </div>
     </section>
 
     <!-- Active Gameplay Locked Minimal HUD -->
     <div id="hud-layer" class="hud-layer hidden">
-      <!-- Top Left: Active Mission Objective & Toast -->
+      <!-- Top Left: First-Time Onboarding Guide, Active Mission Objective & Toast -->
       <div class="hud-top-left">
+        <div id="tutorial-card" class="tutorial-card hidden" aria-live="polite">
+          <div class="tutorial-head">
+            <span id="tutorial-badge" class="tutorial-badge">新手導引 1/4</span>
+            <button id="btn-tutorial-skip" class="tutorial-skip">跳過教學</button>
+          </div>
+          <div id="tutorial-text" class="tutorial-text"></div>
+        </div>
         <div id="mission-box" class="mission-box hidden">
           <div class="mission-header">
             <span id="mission-code" class="mission-code"></span>
@@ -69,7 +125,7 @@
         <div id="toast-bar" class="toast-bar hidden"></div>
       </div>
 
-      <!-- Top Right: Wanted Tier, Currencies, Bilingual District, Weather, Settings -->
+      <!-- Top Right: Wanted Tier, Quick Jobs/Settings, Currencies, Bilingual District, Weather -->
       <div class="hud-top-right">
         <div class="status-row">
           <div id="wanted-badge" class="wanted-badge hidden">
@@ -77,6 +133,7 @@
             <span id="wanted-stars" class="wanted-stars"></span>
             <span id="wanted-heat" class="wanted-heat"></span>
           </div>
+          <button id="btn-jobs" class="pill-hud-btn" title="街頭委託・打卡進度・三地過境 (J)">任務／打卡</button>
           <button id="btn-pause" class="icon-btn" title="設定 (ESC)" aria-label="設定">⚙</button>
         </div>
         <div id="alert-tags" class="alert-tags"></div>
@@ -92,6 +149,7 @@
         <div class="meta-strip">
           <span id="weather-label">微雨夜景</span>
           <span id="clock-label">21:30</span>
+          <span id="fps-label">60 FPS</span>
           <span id="dc-label" class="dc-label">DC 0</span>
         </div>
       </div>
@@ -148,25 +206,28 @@
           <span id="weapon-name">消音 HK USP</span>
           <span id="weapon-ammo">60</span>
         </div>
-        <div id="radio-ticker" class="radio-ticker">FM・海港一台（粵語）</div>
+        <button id="radio-ticker" class="radio-ticker" title="點擊或按 R 切換電台">FM・海港一台（粵語）</button>
       </div>
 
-      <!-- Locked Minimal Touch Controls (iPhone 16 Pro Max / iPad) -->
+      <!-- Enhanced Mobile Touch Controls (iPhone / iPad friendly) -->
       <div id="touch-layer" class="touch-layer hidden">
-        <div id="touch-joystick" class="touch-joystick">
+        <div id="touch-joystick" class="touch-joystick" aria-label="移動搖桿">
+          <div class="touch-ring-arrows" aria-hidden="true"></div>
           <div id="touch-knob" class="touch-knob"></div>
         </div>
         <div class="touch-actions-right">
-          <button id="tbtn-aim" class="tbtn tbtn-sm">瞄準</button>
-          <button id="tbtn-enter" class="tbtn tbtn-sm">上落車</button>
-          <button id="tbtn-interact" class="tbtn tbtn-sm">互動</button>
+          <button id="tbtn-radio" class="tbtn tbtn-xs">電台</button>
+          <button id="tbtn-aim" class="tbtn tbtn-xs">瞄準</button>
+          <button id="tbtn-enter" class="tbtn tbtn-sm tbtn-enter">上落車</button>
+          <button id="tbtn-interact" class="tbtn tbtn-sm tbtn-interact">互動</button>
           <button id="tbtn-ability" class="tbtn tbtn-sm tbtn-ability">特技</button>
+          <button id="tbtn-nos" class="tbtn tbtn-sm tbtn-nos">衝刺</button>
           <button id="tbtn-fire" class="tbtn tbtn-lg">開火／手煞</button>
         </div>
       </div>
     </div>
 
-    <!-- Modal Layer (MTR Map / Interior / Heartbeat QTE / Settings / Casino / Airport) -->
+    <!-- Modal Layer (MTR Map / Interior / Heartbeat QTE / Settings / Jobs / Casino / Airport) -->
     <div id="modal-backdrop" class="modal-backdrop hidden">
       <div id="modal-content" class="modal-card"></div>
     </div>
