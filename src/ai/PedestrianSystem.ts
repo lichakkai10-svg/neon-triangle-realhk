@@ -17,37 +17,53 @@ interface PedAgent {
  */
 export class PedestrianSystem {
   private group: THREE.Group;
+  private contactShadowMat: THREE.MeshBasicMaterial | null;
   private bodyInst: THREE.InstancedMesh | null = null;
   private headInst: THREE.InstancedMesh | null = null;
   private legLInst: THREE.InstancedMesh | null = null;
   private legRInst: THREE.InstancedMesh | null = null;
+  private shadowInst: THREE.InstancedMesh | null = null;
+  private shadowsEnabled = true;
   private peds: PedAgent[] = [];
   private marinePoliceBoat: THREE.Group | null = null;
   private marineRadarRing: THREE.Mesh | null = null;
   private marineAngle = 0;
 
-  constructor(scene: THREE.Scene) {
+  constructor(scene: THREE.Scene, contactShadowMat: THREE.MeshBasicMaterial | null = null) {
     this.group = new THREE.Group();
     this.group.name = 'PedestriansRoot';
+    this.contactShadowMat = contactShadowMat;
     scene.add(this.group);
+  }
+
+  setShadowsEnabled(enabled: boolean): void {
+    this.shadowsEnabled = enabled;
+    if (this.bodyInst) this.bodyInst.castShadow = enabled;
   }
 
   populate(centerX: number, centerZ: number, maxCount: number, isHKMacau: boolean): void {
     this.clear();
-    // Sculpted humanoid silhouette (capsule torso, rounded head, articulated legs)
+    // Sculpted humanoid silhouette (matte clothing, grounded contact shadow blobs)
     const bodyGeo = new THREE.CapsuleGeometry(0.19, 0.44, 4, 8);
     const headGeo = new THREE.SphereGeometry(0.135, 8, 8);
     const legGeo = new THREE.CapsuleGeometry(0.075, 0.56, 3, 6);
-    const bodyMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.72, metalness: 0.05 });
-    const headMat = new THREE.MeshStandardMaterial({ color: '#d8ad88', roughness: 0.65 });
-    const legMat = new THREE.MeshStandardMaterial({ color: '#242b36', roughness: 0.8 });
+    const bodyMat = new THREE.MeshStandardMaterial({ color: '#ffffff', roughness: 0.86, metalness: 0.02 });
+    const headMat = new THREE.MeshStandardMaterial({ color: '#d8ad88', roughness: 0.72 });
+    const legMat = new THREE.MeshStandardMaterial({ color: '#242b36', roughness: 0.88 });
 
     this.bodyInst = new THREE.InstancedMesh(bodyGeo, bodyMat, maxCount);
     this.headInst = new THREE.InstancedMesh(headGeo, headMat, maxCount);
     this.legLInst = new THREE.InstancedMesh(legGeo, legMat, maxCount);
     this.legRInst = new THREE.InstancedMesh(legGeo, legMat, maxCount);
-    this.bodyInst.castShadow = true;
+    this.bodyInst.castShadow = this.shadowsEnabled;
     this.group.add(this.bodyInst, this.headInst, this.legLInst, this.legRInst);
+
+    if (this.contactShadowMat) {
+      const shGeo = new THREE.PlaneGeometry(0.95, 0.95).rotateX(-Math.PI / 2);
+      this.shadowInst = new THREE.InstancedMesh(shGeo, this.contactShadowMat, maxCount);
+      this.shadowInst.userData.sharedMat = true;
+      this.group.add(this.shadowInst);
+    }
 
     const shirtPalette = [
       '#304156', '#d8dee6', '#222831', '#7d3a3a',
@@ -156,6 +172,7 @@ export class PedestrianSystem {
           this.headInst.setMatrixAt(i, dummy.matrix);
           this.legLInst.setMatrixAt(i, dummy.matrix);
           this.legRInst.setMatrixAt(i, dummy.matrix);
+          this.shadowInst?.setMatrixAt(i, dummy.matrix);
           continue;
         }
 
@@ -200,12 +217,20 @@ export class PedestrianSystem {
         dummy.position.set(p.x + cosY * 0.1, groundY + 0.38, p.z - sinY * 0.1);
         dummy.updateMatrix();
         this.legRInst.setMatrixAt(i, dummy.matrix);
+
+        if (this.shadowInst) {
+          dummy.rotation.set(0, 0, 0);
+          dummy.position.set(p.x, groundY + 0.04, p.z);
+          dummy.updateMatrix();
+          this.shadowInst.setMatrixAt(i, dummy.matrix);
+        }
       }
 
       this.bodyInst.instanceMatrix.needsUpdate = true;
       this.headInst.instanceMatrix.needsUpdate = true;
       this.legLInst.instanceMatrix.needsUpdate = true;
       this.legRInst.instanceMatrix.needsUpdate = true;
+      if (this.shadowInst) this.shadowInst.instanceMatrix.needsUpdate = true;
     }
 
     let marineDetectedPlayer = false;
@@ -234,13 +259,16 @@ export class PedestrianSystem {
       this.group.remove(c);
       if (c instanceof THREE.Mesh || c instanceof THREE.InstancedMesh) {
         c.geometry.dispose();
-        (c.material as THREE.Material).dispose();
+        if (!c.userData.sharedMat) {
+          (c.material as THREE.Material).dispose();
+        }
       }
     }
     this.bodyInst = null;
     this.headInst = null;
     this.legLInst = null;
     this.legRInst = null;
+    this.shadowInst = null;
     this.peds = [];
     this.marinePoliceBoat = null;
     this.marineRadarRing = null;

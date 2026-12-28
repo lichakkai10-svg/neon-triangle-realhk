@@ -94,7 +94,7 @@ export class LandsDLandmarkStreamer {
   }
 
   setQualityCap(maxCount: number): void {
-    this.maxConcurrentLoaded = Math.max(12, Math.min(34, maxCount));
+    this.maxConcurrentLoaded = Math.max(0, Math.min(24, maxCount));
     this.lastCheckX = Number.NaN;
   }
 

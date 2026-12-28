@@ -168,8 +168,11 @@ export class TaiwanRegion implements IRegionDefinition {
     this.twStreamer?.update(playerX, playerZ);
   }
 
-  setStreamQualityRadius(radius: number): void {
+  setStreamQualityRadius(radius: number, quality?: import('../../core/types').QualityPreset): void {
     this.twStreamer?.setStreamRadius(radius);
+    if (quality) {
+      this.twStreamer?.setQualityPreset(quality);
+    }
   }
 
   applyEnvironmentTuning(roadRoughness: number, wetReflect: number, nightFactor: number): void {

@@ -214,9 +214,15 @@ export class HKMacauRegion implements IRegionDefinition {
   setStreamQualityRadius(radius: number, quality?: QualityPreset): void {
     this.hkStreamer?.setStreamRadius(radius);
     this.macauStreamer?.setStreamRadius(radius);
-    this.landsdLandmarks?.setQualityCap(radius <= 1 ? 12 : quality === 'medium' ? 22 : 30);
+    const landsdCap = quality === 'low' ? 0 : quality === 'medium' ? 4 : 6;
+    this.landsdLandmarks?.setQualityCap(landsdCap);
     if (quality) {
+      this.hkStreamer?.setQualityPreset(quality);
+      this.macauStreamer?.setQualityPreset(quality);
       this.hk3dTiles?.setQuality(quality);
+      if (this.waterMesh && this.waterMesh.material instanceof THREE.ShaderMaterial) {
+        this.waterMesh.material.uniforms.uHighReflection.value = quality === 'high' ? 1.0 : 0.0;
+      }
     }
   }
 
@@ -259,10 +265,11 @@ export class HKMacauRegion implements IRegionDefinition {
     const waterMat = new THREE.ShaderMaterial({
       uniforms: {
         uTime: { value: 0 },
-        uDeepColor: { value: new THREE.Color('#071826') },
-        uShallowColor: { value: new THREE.Color('#0e324a') },
-        uGlowA: { value: new THREE.Color('#24d8ff') },
-        uGlowB: { value: new THREE.Color('#ffb84d') },
+        uDeepColor: { value: new THREE.Color('#040a14') },
+        uShallowColor: { value: new THREE.Color('#0a1b2e') },
+        uGlowA: { value: new THREE.Color('#1ea4cc') },
+        uGlowB: { value: new THREE.Color('#c8447c') },
+        uHighReflection: { value: 1.0 },
       },
       vertexShader: `
         varying vec3 vWorldPos;
@@ -278,16 +285,29 @@ export class HKMacauRegion implements IRegionDefinition {
         uniform vec3 uShallowColor;
         uniform vec3 uGlowA;
         uniform vec3 uGlowB;
+        uniform float uHighReflection;
         varying vec3 vWorldPos;
         void main() {
-          vec2 p = vWorldPos.xz * 0.055;
-          float w1 = sin(p.x * 1.6 + uTime * 1.5) * cos(p.y * 1.9 - uTime * 1.2);
-          float w2 = sin(p.x * 3.8 - p.y * 2.7 + uTime * 2.4) * 0.5;
-          float ripple = clamp((w1 + w2) * 0.5 + 0.5, 0.0, 1.0);
-          vec3 base = mix(uDeepColor, uShallowColor, ripple * 0.65);
-          float glintA = pow(max(0.0, sin(p.x * 5.2 + uTime * 2.1) * cos(p.y * 6.4 - uTime * 1.7)), 6.0);
-          float glintB = pow(max(0.0, cos(p.x * 4.1 - uTime * 1.6) * sin(p.y * 5.5 + uTime * 2.2)), 7.0);
-          vec3 col = base + uGlowA * glintA * 0.45 + uGlowB * glintB * 0.55;
+          // Organic multi-directional harbour ripples (no repeating polka-dot grid)
+          vec2 p = vWorldPos.xz * 0.032;
+          float w1 = sin(p.x * 1.3 + p.y * 0.7 + uTime * 1.15);
+          float w2 = sin(p.x * -0.9 + p.y * 1.6 - uTime * 0.92);
+          float w3 = sin(p.x * 2.4 - p.y * 2.1 + uTime * 1.65) * 0.45;
+          float wave = clamp((w1 + w2 + w3) * 0.25 + 0.5, 0.0, 1.0);
+          vec3 col = mix(uDeepColor, uShallowColor, wave * 0.55);
+
+          vec3 viewDir = normalize(cameraPosition - vWorldPos);
+          float fresnel = pow(1.0 - max(viewDir.y, 0.0), 3.4);
+          // Subtle horizon sheen
+          col += vec3(0.06, 0.11, 0.18) * fresnel * (0.4 + wave * 0.5);
+
+          // High preset only: subtle grazing-angle Fresnel skyline neon reflection streaks on Victoria Harbour
+          if (uHighReflection > 0.5) {
+            float shimmer = smoothstep(0.62, 0.95, wave);
+            float band = pow(max(0.0, sin(vWorldPos.x * 0.011 + w1 * 0.85)), 4.0);
+            vec3 reflCol = mix(uGlowA, uGlowB, 0.5 + 0.5 * sin(vWorldPos.x * 0.0055));
+            col += reflCol * fresnel * (0.14 + band * shimmer * 0.34);
+          }
           gl_FragColor = vec4(col, 1.0);
         }
       `,

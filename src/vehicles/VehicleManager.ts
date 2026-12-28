@@ -45,6 +45,7 @@ export class VehicleManager {
   private contactShadowGeo = new THREE.PlaneGeometry(1, 1).rotateX(-Math.PI / 2);
   private cachedRoadNodesRef: RoadNode[] | null = null;
   private cachedRoadNodeMap = new Map<string, RoadNode>();
+  private shadowsEnabled = true;
 
   constructor(
     scene: THREE.Scene,
@@ -57,6 +58,21 @@ export class VehicleManager {
     scene.add(this.group);
     this.assets = assets;
     this.contactShadowMat = contactShadowMat;
+  }
+
+  setShadowsEnabled(enabled: boolean): void {
+    this.shadowsEnabled = enabled;
+    for (const v of this.vehicles) {
+      this.applyVehicleShadowFlag(v.visual.root, enabled);
+    }
+  }
+
+  private applyVehicleShadowFlag(root: THREE.Object3D, enabled: boolean): void {
+    root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.userData.castsVehicleShadow) {
+        obj.castShadow = enabled;
+      }
+    });
   }
 
   clearAll(): void {
@@ -83,6 +99,13 @@ export class VehicleManager {
     const spec = VEHICLE_CATALOG[type];
     const visual = buildVehicleMesh(spec, colorOverride);
 
+    visual.root.traverse((obj) => {
+      if (obj instanceof THREE.Mesh && obj.castShadow) {
+        obj.userData.castsVehicleShadow = true;
+        obj.castShadow = this.shadowsEnabled;
+      }
+    });
+
     // Grounded soft contact shadow blob underneath every land vehicle
     if (this.contactShadowMat && spec.category === 'land') {
       const shadow = new THREE.Mesh(this.contactShadowGeo, this.contactShadowMat);
@@ -108,22 +131,25 @@ export class VehicleManager {
       (type === 'nightwolf_r34' || type === 'red_crown_taxi' || type === 'police_cruiser')
     ) {
       this.assets.attachGLBTo(type, visual.bodyGroup, (glbRoot) => {
+        visual.root.userData.hasGLB = true;
         // Hide procedural wheels since the Blender GLB includes sculpted 5-spoke wheels & calipers
         for (const child of visual.root.children) {
           if (child !== visual.bodyGroup && !child.userData.keepWithGLB) {
             child.visible = false;
           }
         }
-        if (colorOverride) {
-          glbRoot.traverse((o) => {
-            if (o instanceof THREE.Mesh && o.material instanceof THREE.MeshStandardMaterial) {
+        glbRoot.traverse((o) => {
+          if (o instanceof THREE.Mesh) {
+            o.userData.castsVehicleShadow = true;
+            o.castShadow = this.shadowsEnabled;
+            if (colorOverride && o.material instanceof THREE.MeshStandardMaterial) {
               if (o.material.name.includes('Paint') || o.material.name.includes('MidnightBlue')) {
                 o.material = o.material.clone();
                 o.material.color.set(colorOverride);
               }
             }
-          });
-        }
+          }
+        });
       });
     }
 
@@ -356,12 +382,30 @@ export class VehicleManager {
     for (const v of this.vehicles) {
       if (v.id === playerVehicleId) {
         v.visual.root.visible = true;
+        if (!v.visual.root.userData.hasGLB) {
+          for (const w of v.visual.wheels) w.visible = true;
+        }
         continue;
       }
 
       const distSqToPlayer =
         (v.state.x - playerPos.x) ** 2 + (v.state.z - playerPos.z) ** 2;
-      v.visual.root.visible = distSqToPlayer < 210 * 210;
+      const isVisible = distSqToPlayer < 125 * 125;
+      v.visual.root.visible = isVisible;
+
+      if (isVisible) {
+        if (!v.visual.root.userData.hasGLB) {
+          const showWheels = distSqToPlayer < 55 * 55;
+          for (const w of v.visual.wheels) {
+            w.visible = showWheels;
+          }
+        }
+        const wantShadow = this.shadowsEnabled && distSqToPlayer < 45 * 45;
+        if (v.visual.root.userData._lastShadow !== wantShadow) {
+          v.visual.root.userData._lastShadow = wantShadow;
+          this.applyVehicleShadowFlag(v.visual.root, wantShadow);
+        }
+      }
 
       if (v.role === 'traffic' && v.currentNodeId && v.nextNodeId) {
         const cur = nodeMap.get(v.currentNodeId);
@@ -421,7 +465,9 @@ export class VehicleManager {
         v.visual.sirenRight.emissiveIntensity = active && !flash ? 3.5 : 0.25;
       }
 
-      this.syncVisual(v, dt);
+      if (isVisible) {
+        this.syncVisual(v, dt);
+      }
     }
 
     return { policeProximityHit };

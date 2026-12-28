@@ -117,7 +117,8 @@ export class GameEngine {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.18;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.shadowMap.enabled = true;
+    const shadowsEnabled = this.saveState.quality !== 'low';
+    this.renderer.shadowMap.enabled = shadowsEnabled;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.applyRendererSize();
 
@@ -145,7 +146,7 @@ export class GameEngine {
     this.input = new InputManager(canvas);
     this.input.setTouchOverride(this.saveState.touchEnabledOverride);
 
-    // 3b. HDR Post-Processing Composer (UnrealBloomPass for cinematic neon, R34 taillights & wet glints)
+    // 3b. HDR Post-Processing Composer (High-threshold selective UnrealBloomPass for neon, streetlights & vehicle lights only)
     this.composer = new EffectComposer(this.renderer);
     const renderPass = new RenderPass(this.scene, this.cameraCtrl.camera);
     const origRenderPass = renderPass.render.bind(renderPass);
@@ -156,9 +157,9 @@ export class GameEngine {
     this.composer.addPass(renderPass);
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(Math.max(1, Math.floor(window.innerWidth * 0.5)), Math.max(1, Math.floor(window.innerHeight * 0.5))),
-      0.42,
-      0.55,
-      0.88
+      0.28,
+      0.28,
+      1.05
     );
     this.composer.addPass(this.bloomPass);
     this.composer.addPass(new OutputPass());
@@ -166,7 +167,9 @@ export class GameEngine {
 
     const contactShadowMat = this.textures.createContactShadowMaterial();
     this.vehicles = new VehicleManager(this.scene, this.assets, contactShadowMat);
-    this.peds = new PedestrianSystem(this.scene);
+    this.vehicles.setShadowsEnabled(shadowsEnabled);
+    this.peds = new PedestrianSystem(this.scene, contactShadowMat);
+    this.peds.setShadowsEnabled(shadowsEnabled);
     this.combat = new CombatSystem(this.scene, this.assets);
     this.wanted = new WantedSystem();
     this.economy = new EconomySystem(this.saveState.wallet);
@@ -186,17 +189,20 @@ export class GameEngine {
       fai: buildProtagonistMesh('fai'),
       wentao: buildProtagonistMesh('wentao'),
     };
-    const charShadowGeo = new THREE.PlaneGeometry(1.15, 1.15).rotateX(-Math.PI / 2);
+    const charShadowGeo = new THREE.PlaneGeometry(1.05, 1.05).rotateX(-Math.PI / 2);
     for (const [id, v] of Object.entries(this.protagVisuals) as Array<[ProtagonistId, ProtagonistVisual]>) {
       const cShadow = new THREE.Mesh(charShadowGeo, contactShadowMat);
-      cShadow.position.set(0, 0.04, 0);
+      cShadow.position.set(0, 0.03, 0);
       cShadow.userData.keepWithGLB = true;
       v.maskMesh.userData.keepWithGLB = true;
       v.root.add(cShadow);
-      this.assets.attachGLBTo(`protagonist_${id}`, v.root);
+      this.assets.attachGLBTo(`protagonist_${id}`, v.root, () => {
+        this.syncProtagonistShadows(this.saveState.quality !== 'low');
+      });
       v.root.visible = false;
       this.scene.add(v.root);
     }
+    this.syncProtagonistShadows(shadowsEnabled);
 
     // 5. Boot default HK-Macau region so the Cinematic 3D Main Menu renders live Victoria Harbour!
     this.loadRegionForProtagonist(this.protagonists.getActive());
@@ -382,7 +388,8 @@ export class GameEngine {
   private loadRegionForProtagonist(p: { regionId: 'hk-macau' | 'taiwan'; x: number; z: number }): void {
     const reg = this.regions.loadRegion(p.regionId);
     const q = this.saveState.quality;
-    const streamRad = q === 'low' ? 1 : 2;
+    const qCfg = QUALITY_SETTINGS[q];
+    const streamRad = qCfg.chunkRadius;
     if (reg instanceof HKMacauRegion) {
       reg.setStreamQualityRadius(streamRad, q);
       if (this.saveState.hk3dTilesMode) {
@@ -390,7 +397,7 @@ export class GameEngine {
       }
       reg.init3DTiles(this.renderer, this.cameraCtrl.camera, q);
     } else if (reg instanceof TaiwanRegion) {
-      reg.setStreamQualityRadius(streamRad);
+      reg.setStreamQualityRadius(streamRad, q);
     }
 
     // Forward WeatherSystem road wetness, building night glow & live sky environment map
@@ -402,7 +409,6 @@ export class GameEngine {
       this.syncDynamicEnvironmentMap(this.weather.getWeather(), nightFactor);
     });
 
-    const qCfg = QUALITY_SETTINGS[q];
     this.vehicles.populateRegion(
       reg.vehicleSpawns,
       reg.roadNodes,
@@ -410,7 +416,9 @@ export class GameEngine {
       qCfg.maxTraffic,
       reg.id === 'taiwan'
     );
+    this.vehicles.setShadowsEnabled(q !== 'low');
     this.peds.populate(p.x, p.z, qCfg.maxPeds, reg.id === 'hk-macau');
+    this.peds.setShadowsEnabled(q !== 'low');
     this.combat.clearHostiles();
   }
 
@@ -520,11 +528,12 @@ export class GameEngine {
               ? 0.72
               : 0.32;
 
-    // Keep sunlit daylight crisp while giving Hong Kong neon rainy nights cinematic bloom
+    // Selective Bloom: high luminance threshold (>1.0) so ONLY HDR neon tubes,
+    // streetlights, and vehicle headlights/taillights glow without washing out buildings or UI
     if (this.bloomPass) {
-      this.bloomPass.strength = day01 > 0.8 ? 0.11 : 0.44;
-      this.bloomPass.threshold = day01 > 0.8 ? 0.96 : 0.80;
-      this.bloomPass.radius = day01 > 0.8 ? 0.22 : 0.52;
+      this.bloomPass.strength = day01 > 0.8 ? 0.08 : 0.28;
+      this.bloomPass.threshold = day01 > 0.8 ? 1.18 : 1.05;
+      this.bloomPass.radius = day01 > 0.8 ? 0.18 : 0.28;
     }
 
     if (this.inMenu) {
@@ -1803,17 +1812,42 @@ export class GameEngine {
     });
   }
 
+  private syncProtagonistShadows(enabled: boolean): void {
+    for (const v of Object.values(this.protagVisuals)) {
+      v.root.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        // Skip grounded contact shadow plane
+        if (obj.geometry instanceof THREE.PlaneGeometry && obj.userData.keepWithGLB) return;
+        obj.castShadow = enabled;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m instanceof THREE.MeshStandardMaterial) {
+            // Raise outfit & skin roughness to eliminate shiny plastic look on mobile Safari
+            m.roughness = Math.max(m.roughness, 0.78);
+            m.metalness = Math.min(m.metalness, 0.12);
+          }
+        }
+      });
+    }
+  }
+
   private setQuality(q: QualityPreset): void {
     this.saveState.quality = q;
+    const shadowsOn = q !== 'low';
+    this.renderer.shadowMap.enabled = shadowsOn;
+    this.renderer.shadowMap.needsUpdate = true;
     this.applyRendererSize();
     this.weather.setQuality(q);
+    this.vehicles.setShadowsEnabled(shadowsOn);
+    this.peds.setShadowsEnabled(shadowsOn);
+    this.syncProtagonistShadows(shadowsOn);
     this.hud.syncMenuPills(this.weather.getWeather(), q);
     const activeReg = this.regions.getActiveRegion();
-    const rad = q === 'low' ? 1 : 2;
+    const rad = QUALITY_SETTINGS[q].chunkRadius;
     if (activeReg instanceof HKMacauRegion) {
       activeReg.setStreamQualityRadius(rad, q);
     } else if (activeReg instanceof TaiwanRegion) {
-      activeReg.setStreamQualityRadius(rad);
+      activeReg.setStreamQualityRadius(rad, q);
     }
     this.hud.showToast(`畫質已切換至：${q === 'low' ? '低（省電高幀率）' : q === 'medium' ? '中（手機流暢）' : '高（HDR 夜景）'}`, 2.4);
     this.persistSave();

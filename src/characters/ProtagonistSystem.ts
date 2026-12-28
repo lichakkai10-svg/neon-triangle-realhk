@@ -25,13 +25,13 @@ export function buildProtagonistMesh(id: ProtagonistId): ProtagonistVisual {
   const pantsColor =
     id === 'kit' ? '#171a22' : id === 'fai' ? '#201e1c' : '#14181f';
 
-  const skinMat = new THREE.MeshStandardMaterial({ color: '#d9ae89', roughness: 0.58 });
-  const jacketMat = new THREE.MeshStandardMaterial({ color: jacketColor, roughness: 0.45, metalness: 0.2 });
-  const shirtMat = new THREE.MeshStandardMaterial({ color: shirtColor, roughness: 0.7 });
-  const pantsMat = new THREE.MeshStandardMaterial({ color: pantsColor, roughness: 0.68 });
-  const shoeMat = new THREE.MeshStandardMaterial({ color: '#14171d', roughness: 0.65 });
-  const hairMat = new THREE.MeshStandardMaterial({ color: '#141418', roughness: 0.78 });
-  const maskMat = new THREE.MeshStandardMaterial({ color: '#101318', roughness: 0.65 });
+  const skinMat = new THREE.MeshStandardMaterial({ color: '#d9ae89', roughness: 0.72, metalness: 0.0 });
+  const jacketMat = new THREE.MeshStandardMaterial({ color: jacketColor, roughness: 0.84, metalness: 0.04 });
+  const shirtMat = new THREE.MeshStandardMaterial({ color: shirtColor, roughness: 0.86, metalness: 0.02 });
+  const pantsMat = new THREE.MeshStandardMaterial({ color: pantsColor, roughness: 0.88, metalness: 0.02 });
+  const shoeMat = new THREE.MeshStandardMaterial({ color: '#14171d', roughness: 0.80, metalness: 0.04 });
+  const hairMat = new THREE.MeshStandardMaterial({ color: '#141418', roughness: 0.88, metalness: 0.0 });
+  const maskMat = new THREE.MeshStandardMaterial({ color: '#101318', roughness: 0.85, metalness: 0.02 });
 
   // Sculpted upper torso & jacket shoulders (0.84m..1.42m)
   const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.18, 0.34, 8, 14), jacketMat);
