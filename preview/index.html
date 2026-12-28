@@ -24,12 +24,132 @@
       href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;600;700;900&display=swap"
       rel="stylesheet"
     />
-    <script type="module" crossorigin src="./assets/index-Bt5gXLU8.js"></script>
+    <script type="module" crossorigin src="./assets/index-DlrGAnUG.js"></script>
     <link rel="modulepreload" crossorigin href="./assets/three-p5c72ow4.js">
-    <link rel="stylesheet" crossorigin href="./assets/index-Deicq-ZD.css">
+    <link rel="stylesheet" crossorigin href="./assets/index-C9hf3qdH.css">
   </head>
   <body>
     <canvas id="game-canvas" aria-label="霓虹三角 3D 畫面"></canvas>
+
+    <!-- Fullscreen Neon Triangle Loading Screen (visible until city buildings & roads finish loading) -->
+    <section id="loading-screen" class="loading-screen" role="status" aria-live="polite" aria-label="載入中">
+      <div class="loading-rain" aria-hidden="true"></div>
+      <div class="loading-skyline" aria-hidden="true">
+        <svg viewBox="0 0 1200 320" preserveAspectRatio="xMidYMax slice">
+          <defs>
+            <linearGradient id="skyTowerGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#192844" />
+              <stop offset="100%" stop-color="#070b14" />
+            </linearGradient>
+          </defs>
+          <!-- Victoria Harbour silhouette: BOC, Two IFC, Central towers, ICC -->
+          <rect x="70" y="130" width="52" height="190" fill="url(#skyTowerGrad)" />
+          <rect x="135" y="155" width="44" height="165" fill="url(#skyTowerGrad)" />
+          <polygon points="210,320 210,112 248,74 286,112 286,320" fill="url(#skyTowerGrad)" />
+          <path d="M210 140 L286 205 M286 140 L210 205 M210 205 L286 270 M286 205 L210 270" stroke="#3be8ff" stroke-opacity="0.48" stroke-width="2" />
+          <line x1="238" y1="78" x2="238" y2="34" stroke="#78e8ff" stroke-opacity="0.65" stroke-width="2" />
+          <line x1="258" y1="78" x2="258" y2="34" stroke="#78e8ff" stroke-opacity="0.65" stroke-width="2" />
+          <rect x="315" y="145" width="60" height="175" fill="url(#skyTowerGrad)" />
+          <rect x="405" y="168" width="54" height="152" fill="url(#skyTowerGrad)" />
+          <rect x="740" y="142" width="56" height="178" fill="url(#skyTowerGrad)" />
+          <path d="M825 320 L825 56 L840 36 L868 36 L883 56 L883 320 Z" fill="url(#skyTowerGrad)" stroke="#5ae4ff" stroke-opacity="0.28" stroke-width="1.5" />
+          <rect x="910" y="128" width="52" height="192" fill="url(#skyTowerGrad)" />
+          <path d="M982 320 L982 42 L1002 28 L1034 28 L1054 42 L1054 320 Z" fill="url(#skyTowerGrad)" stroke="#ff48b8" stroke-opacity="0.34" stroke-width="1.5" />
+          <rect x="1082" y="106" width="58" height="214" fill="url(#skyTowerGrad)" />
+        </svg>
+      </div>
+
+      <!-- Flanking Vertical Hong Kong Neon Signs -->
+      <div class="loading-signs-left" aria-hidden="true">
+        <div class="neon-sign-tag sign-pink">
+          <span class="sign-zh">香港</span>
+          <span class="sign-en">HONG KONG</span>
+        </div>
+        <div class="neon-sign-tag sign-gold">
+          <span class="sign-zh-h">重慶大廈</span>
+          <span class="sign-en">CHUNGKING MANSIONS</span>
+        </div>
+        <div class="neon-sign-tag sign-magenta">
+          <span class="sign-zh">夜總會</span>
+          <span class="sign-en">CLUB</span>
+        </div>
+      </div>
+
+      <div class="loading-signs-right" aria-hidden="true">
+        <div class="neon-sign-tag sign-cyan">
+          <span class="sign-zh">維港夜色</span>
+          <span class="sign-en">VICTORIA HARBOUR</span>
+        </div>
+        <div class="neon-sign-tag sign-pink">
+          <span class="sign-zh">旺角</span>
+          <span class="sign-en">MONG KOK</span>
+        </div>
+      </div>
+
+      <div class="loading-inner">
+        <div id="loading-welcome" class="loading-welcome">--- WELCOME TO HONG KONG ---</div>
+
+        <div class="loading-emblem">
+          <svg class="loading-triangle-svg" viewBox="0 0 360 312" aria-hidden="true">
+            <defs>
+              <linearGradient id="ntEdgeGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#ff38c4" />
+                <stop offset="52%" stop-color="#22e8ff" />
+                <stop offset="100%" stop-color="#ffbf42" />
+              </linearGradient>
+              <filter id="ntNeonGlow" x="-25%" y="-25%" width="150%" height="150%">
+                <feGaussianBlur stdDeviation="5.5" result="blur" />
+                <feMerge>
+                  <feMergeNode in="blur" />
+                  <feMergeNode in="SourceGraphic" />
+                </feMerge>
+              </filter>
+            </defs>
+            <polygon points="180,18 338,292 22,292" fill="rgba(10,14,26,0.68)" />
+            <!-- Subtle wireframe grid inside triangle -->
+            <g stroke="#5cdbff" stroke-opacity="0.16" stroke-width="1">
+              <line x1="180" y1="18" x2="180" y2="292" />
+              <line x1="140" y1="88" x2="220" y2="88" />
+              <line x1="101" y1="156" x2="259" y2="156" />
+              <line x1="62" y1="224" x2="298" y2="224" />
+              <line x1="180" y1="18" x2="101" y2="292" />
+              <line x1="180" y1="18" x2="259" y2="292" />
+            </g>
+            <polygon
+              points="180,18 338,292 22,292"
+              fill="none"
+              stroke="url(#ntEdgeGrad)"
+              stroke-width="4.5"
+              stroke-linejoin="round"
+              filter="url(#ntNeonGlow)"
+            />
+          </svg>
+          <div class="loading-brand-copy">
+            <div class="loading-brand-zh">霓虹三角</div>
+            <div class="loading-brand-en">NEON TRIANGLE</div>
+          </div>
+          <div class="loading-reflection" aria-hidden="true"></div>
+        </div>
+
+        <div class="loading-progress-wrap">
+          <div id="loading-status" class="loading-status">正在載入香港實景建築與街道…</div>
+          <div class="loading-bar-row">
+            <div class="loading-bar-track">
+              <div id="loading-bar-fill" class="loading-bar-fill" style="width: 12%"></div>
+            </div>
+            <span id="loading-pct" class="loading-pct">12%</span>
+          </div>
+          <div id="loading-tip" class="loading-tip">
+            TIP：探索港・澳・台三地實景街區，按 F 上落車・R 切換香港電台・1/2/3 即時切換主角。
+          </div>
+        </div>
+      </div>
+
+      <div class="loading-footer">
+        <span>OPEN-WORLD · NEON TRIANGLE</span>
+        <span>HONG KONG · MACAU · TAIWAN</span>
+      </div>
+    </section>
 
     <!-- Ability / Focus Screen Vignettes & Camera Shutter Flash -->
     <div id="fx-vignette" class="fx-vignette hidden"></div>
