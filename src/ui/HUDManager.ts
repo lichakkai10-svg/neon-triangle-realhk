@@ -126,6 +126,7 @@ export class HUDManager {
   private elClockLabel = document.getElementById('clock-label')!;
   private elFpsLabel = document.getElementById('fps-label');
   private elDcLabel = document.getElementById('dc-label')!;
+  private elDiagLabel = document.getElementById('diag-label');
 
   private elHpFill = document.getElementById('hp-fill')!;
   private elHpText = document.getElementById('hp-text')!;
@@ -915,6 +916,7 @@ export class HUDManager {
       activeCall: IncomingCall | null;
       aiming: boolean;
       wantedCoolingDown?: boolean;
+      diagLine?: string;
     }
   ): void {
     if (this.toastTimer > 0) {
@@ -979,6 +981,9 @@ export class HUDManager {
       this.elFpsLabel.textContent = `${Math.round(opts.fps)} FPS`;
     }
     this.elDcLabel.textContent = `DC ${opts.drawCalls}`;
+    if (this.elDiagLabel && opts.diagLine) {
+      this.elDiagLabel.textContent = opts.diagLine;
+    }
 
     // HP & Ability Bars + Active protagonist tab (cached buttons, updated only on switch)
     const hpPct = Math.max(0, Math.min(100, (opts.protag.hp / opts.protag.maxHp) * 100));

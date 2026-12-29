@@ -97,6 +97,7 @@ export class GameEngine {
   private tutorialMoveAccum = 0;
   private photoSpotsFound = new Set<string>();
   private isLoadingTransition = false;
+  private lastLoadWaitMs = 0;
 
   private static readonly TUTORIAL_STEPS = [
     '第 1 步（上車）：按 F 或點右邊「上落車」登上旁邊嘅夜狼 R34！',
@@ -426,8 +427,30 @@ export class GameEngine {
     this.combat.clearHostiles();
   }
 
+  private async waitRenderedFrames(frameCount: number): Promise<void> {
+    try {
+      this.renderer.compile(this.scene, this.cameraCtrl.camera);
+    } catch {
+      // Safe fallback in headless WebGL contexts
+    }
+    for (let i = 0; i < frameCount; i++) {
+      await new Promise<void>((resolve) => {
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            this.renderSceneFrame();
+            resolve();
+          });
+        } else {
+          this.renderSceneFrame();
+          resolve();
+        }
+      });
+    }
+  }
+
   private async bootInitialScene(): Promise<void> {
     this.isLoadingTransition = true;
+    const startedAt = performance.now();
     const p = this.protagonists.getActive();
     const isTaiwan = p.regionId === 'taiwan';
     const isMacau = !isTaiwan && p.x < -28000;
@@ -451,11 +474,11 @@ export class GameEngine {
     const targetX = reg instanceof HKMacauRegion ? 242 : p.x;
     const targetZ = reg instanceof HKMacauRegion ? 29 : p.z;
     if (reg instanceof HKMacauRegion || reg instanceof TaiwanRegion) {
-      await reg.preloadArea(
+      const preloadRes = await reg.preloadArea(
         targetX,
         targetZ,
         (loaded, total) => {
-          const frac = 0.22 + (loaded / Math.max(1, total)) * 0.72;
+          const frac = 0.22 + (loaded / Math.max(1, total)) * 0.68;
           this.hud.updateLoadingProgress(
             frac,
             `正在載入實景建築與街道（${loaded}/${total} 區塊）…`
@@ -463,11 +486,25 @@ export class GameEngine {
         },
         6500
       );
+      if (preloadRes.timedOut) {
+        const diag = reg.getVisualDiagnostics();
+        console.warn(
+          '[NeonTriangle LoadGate] Initial load timeout (6500ms); keeping crisp local buildings visible.',
+          {
+            pendingChunks: preloadRes.pendingChunks,
+            pendingGlbs: preloadRes.pendingGlbs,
+            nearFine3DTiles: diag.tilesNearFine,
+          }
+        );
+        reg.ensureLocalBuildingsFallbackVisible();
+      }
     }
 
-    this.hud.updateLoadingProgress(0.98, '正在預熱夜景燈光與水面反光…');
+    this.hud.updateLoadingProgress(0.96, '正在編譯著色器與上傳貼圖至 GPU…');
     this.cameraCtrl.update(0.016, { x: targetX, y: 18, z: targetZ + 16, yaw: 0, mode: 'menu' });
-    this.renderSceneFrame();
+    await this.waitRenderedFrames(2);
+    this.lastLoadWaitMs = Math.round(performance.now() - startedAt);
+    this.hud.updateLoadingProgress(1.0, '實景街區已就緒！');
     this.isLoadingTransition = false;
     this.hud.hideLoadingScreen();
   }
@@ -496,11 +533,11 @@ export class GameEngine {
 
     const reg = this.regions.getActiveRegion();
     if (reg instanceof HKMacauRegion || reg instanceof TaiwanRegion) {
-      await reg.preloadArea(
+      const preloadRes = await reg.preloadArea(
         x,
         z,
         (loaded, total) => {
-          const frac = 0.2 + (loaded / Math.max(1, total)) * 0.74;
+          const frac = 0.2 + (loaded / Math.max(1, total)) * 0.7;
           this.hud.updateLoadingProgress(
             frac,
             `${statusLabel}（${loaded}/${total} 區塊）`
@@ -508,14 +545,30 @@ export class GameEngine {
         },
         6500
       );
+      if (preloadRes.timedOut) {
+        const diag = reg.getVisualDiagnostics();
+        console.warn(
+          '[NeonTriangle LoadGate] Transition load timeout (6500ms); keeping crisp local buildings visible.',
+          {
+            pendingChunks: preloadRes.pendingChunks,
+            pendingGlbs: preloadRes.pendingGlbs,
+            nearFine3DTiles: diag.tilesNearFine,
+          }
+        );
+        reg.ensureLocalBuildingsFallbackVisible();
+      }
     }
 
-    this.hud.updateLoadingProgress(0.98, '實景建築已就緒，正在進入街頭…');
-    this.renderSceneFrame();
+    this.hud.updateLoadingProgress(0.95, '正在編譯著色器並預渲染街頭畫面…');
+    const p = this.protagonists.getActive();
+    this.cameraCtrl.snapTo({ x, y: p.y, z, yaw: p.yaw, mode: this.activeVehicle ? 'driving' : 'onFoot' });
+    await this.waitRenderedFrames(2);
     const elapsed = performance.now() - startedAt;
     if (elapsed < minDisplayMs) {
       await new Promise<void>((resolve) => setTimeout(resolve, minDisplayMs - elapsed));
     }
+    this.lastLoadWaitMs = Math.round(performance.now() - startedAt);
+    this.hud.updateLoadingProgress(1.0, '實景建築已就緒，正在進入街頭…');
     this.isLoadingTransition = false;
     this.hud.hideLoadingScreen();
   }
@@ -647,7 +700,7 @@ export class GameEngine {
       if (region instanceof HKMacauRegion) {
         region.streamAround(242, 29);
         region.set3DTilesDaylight(day01);
-        region.update3DTiles(242, this.cameraCtrl.camera, this.renderer);
+        region.update3DTiles(242, this.cameraCtrl.camera, this.renderer, 0, 29);
       }
       region.update(realDt, this.elapsed, wNow === 'typhoon_t8');
       this.weather.update(realDt, new THREE.Vector3(242, 25, 29), this.saveState.quality, false);
@@ -758,6 +811,12 @@ export class GameEngine {
       this.lastKnownLocationLabel = liveDistrictZh;
     }
 
+    const diag =
+      region instanceof HKMacauRegion || region instanceof TaiwanRegion
+        ? region.getVisualDiagnostics()
+        : { localBldgOn: true, tilesNearFine: 0, tilesTotal: 0, glbLoaded: 0, glbQueued: 0 };
+    const diagLine = `LocalBldg: ${diag.localBldgOn ? 'ON' : 'OFF'} | 3DTiles: ${diag.tilesNearFine}/${diag.tilesTotal} | GLB: ${diag.glbLoaded}/${diag.glbQueued} | LoadWait: ${this.lastLoadWaitMs}ms`;
+
     this.hud.updateHUD(realDt, {
       protag: p,
       wallet: this.economy.wallet,
@@ -786,6 +845,7 @@ export class GameEngine {
       wantedCoolingDown:
         this.wanted.getStars() > 0 &&
         (this.lastNearestPoliceDist > 85 || this.ridingStealthTransit !== null),
+      diagLine,
     });
 
     // Periodic autosave (every 15 seconds)

@@ -378,6 +378,21 @@ button:active {
   font-family: 'JetBrains Mono', monospace;
 }
 
+.diag-strip {
+  font-size: 10px;
+  line-height: 1.25;
+  color: #8ee8ff;
+  background: rgba(8, 14, 24, 0.82);
+  border: 1px solid rgba(90, 210, 255, 0.24);
+  padding: 2px 7px;
+  border-radius: 4px;
+  font-family: 'JetBrains Mono', monospace;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* Bottom Left: Radar + 3-Protagonist Switch + HP/Ability Bars */
 .hud-bottom-left {
   position: absolute;
@@ -805,6 +820,10 @@ button:active {
     gap: 6px;
     font-size: 10px;
     padding: 2px 7px;
+  }
+  .diag-strip {
+    font-size: 8.5px;
+    padding: 1.5px 6px;
   }
   .radar-shell {
     width: 82px;

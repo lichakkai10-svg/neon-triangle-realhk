@@ -6,7 +6,11 @@ import { RealHKGridStreamer, type StreamedLandmark, type StreamedRoad } from '..
 import { LandsDLandmarkStreamer } from '../../world/LandsDLandmarkStreamer';
 import { HK3DTilesStreamer, type HK3DTilesMode } from '../../world/HK3DTilesStreamer';
 import type { QualityPreset } from '../../core/types';
-import type { IRegionDefinition } from '../IRegionDefinition';
+import type {
+  IRegionDefinition,
+  RegionPreloadResult,
+  RegionVisualDiagnostics,
+} from '../IRegionDefinition';
 import {
   HK_MACAU_CCTV,
   HK_MACAU_DISTRICTS,
@@ -78,20 +82,21 @@ export class HKMacauRegion implements IRegionDefinition {
     this.hkStreamer = new RealHKGridStreamer(sceneRoot, collisions, this.textures, './hk-grid', 'hk');
     void this.hkStreamer.init();
 
-    // 1b. Official HKSAR LandsD Local Photo-Textured 3D GLB Fallback (used when offline or 3D Tiles = off)
+    // 1b. Official HKSAR LandsD High-Detail Photo-Textured 3D GLB Landmarks (per-building replacement only after load)
     this.landsdLandmarks = new LandsDLandmarkStreamer(sceneRoot, collisions, (boxes) => {
       this.hkStreamer?.setExclusionRects(boxes);
     });
     void this.landsdLandmarks.init();
 
-    // 1c. Live Official HKSAR Open3Dhk Full-Territory Photorealistic Cesium 3D Tiles (Hybrid Street + Skyline)
-    this.hk3dTiles = new HK3DTilesStreamer((live, mode) => {
-      // Hybrid rendering: in BOTH photomesh & 3D-BIT00 modes, keep crisp procedural roads,
-      // sidewalks, railings, streetlamps, neon signs & 3D street trees visible at ground level,
-      // while hiding only procedural building blocks so real 3D Tiles towers shine!
+    // 1c. Live Official HKSAR Open3Dhk Full-Territory Cesium 3D Tiles (Hybrid Street + Skyline Mode)
+    this.hk3dTiles = new HK3DTilesStreamer((live) => {
+      // Hybrid Street-Level Mode: NEVER hide crisp local procedural buildings or high-detail GLBs
+      // in the street-level near zone (0m–90m). When refined 3D Tiles skyline (> 90m) is live,
+      // smoothly hand off local procedural buildings past 94m to 3D Tiles skyline with zero z-fighting!
       this.hkStreamer?.setHideAllVisuals(false);
-      this.hkStreamer?.setSuppressBuildingMeshes(live);
-      this.landsdLandmarks?.setVisible(!live);
+      this.hkStreamer?.setSuppressBuildingMeshes(false);
+      this.hkStreamer?.setNearOnlyMaxRadius(live ? HK3DTilesStreamer.HYBRID_NEAR_RADIUS + 4.0 : 99999.0);
+      this.landsdLandmarks?.setVisible(true);
       if (this.proceduralPropsGroup) {
         this.proceduralPropsGroup.visible = true;
       }
@@ -163,6 +168,39 @@ export class HKMacauRegion implements IRegionDefinition {
     return this.hk3dTiles?.getFailedReason() ?? null;
   }
 
+  ensureLocalBuildingsFallbackVisible(): void {
+    this.hkStreamer?.setHideAllVisuals(false);
+    this.hkStreamer?.setSuppressBuildingMeshes(false);
+    this.macauStreamer?.setHideAllVisuals(false);
+    this.macauStreamer?.setSuppressBuildingMeshes(false);
+    if (!this.hk3dTiles?.isLive()) {
+      this.hkStreamer?.setNearOnlyMaxRadius(99999.0);
+    }
+    this.landsdLandmarks?.setVisible(true);
+  }
+
+  getVisualDiagnostics(): RegionVisualDiagnostics {
+    const tilesDiag = this.hk3dTiles?.getDiagnostics() ?? {
+      nearFineCount: 0,
+      totalCount: 0,
+      skylineReady: false,
+      mode: 'off' as HK3DTilesMode,
+    };
+    const glbDiag = this.landsdLandmarks?.getDiagnostics() ?? {
+      loaded: 0,
+      queued: 0,
+      pendingIds: [],
+    };
+    const localOn = Boolean(this.hkStreamer?.isLocalBuildingsVisible() ?? true);
+    return {
+      localBldgOn: localOn,
+      tilesNearFine: tilesDiag.nearFineCount,
+      tilesTotal: tilesDiag.totalCount,
+      glbLoaded: glbDiag.loaded,
+      glbQueued: glbDiag.queued,
+    };
+  }
+
   applyEnvironmentTuning(roadRoughness: number, wetReflect: number, nightFactor: number): void {
     this.hkStreamer?.applyEnvironmentTuning(roadRoughness, wetReflect, nightFactor);
     this.macauStreamer?.applyEnvironmentTuning(roadRoughness, wetReflect, nightFactor);
@@ -202,12 +240,13 @@ export class HKMacauRegion implements IRegionDefinition {
     }
 
     if (inMacauArea) {
+      this.macauStreamer?.setLocalPlayerPos(playerX, playerZ);
       this.macauStreamer?.update(playerX, playerZ);
     } else {
+      this.hkStreamer?.setLocalPlayerPos(playerX, playerZ);
       this.hkStreamer?.update(playerX, playerZ);
-      if (!this.hk3dTiles?.isLive()) {
-        this.landsdLandmarks?.update(playerX, playerZ);
-      }
+      // Always allow high-detail LandsD GLB landmarks to enhance near-field street view
+      this.landsdLandmarks?.update(playerX, playerZ);
     }
   }
 
@@ -216,7 +255,8 @@ export class HKMacauRegion implements IRegionDefinition {
     playerZ: number,
     onProgress?: (loaded: number, total: number) => void,
     timeoutMs = 6500
-  ): Promise<void> {
+  ): Promise<RegionPreloadResult> {
+    const deadline = Date.now() + timeoutMs;
     const inMacauArea = playerX < MACAU_OFFSET_X + 3600;
     if (this.macauGroup) {
       this.macauGroup.visible = inMacauArea;
@@ -224,12 +264,45 @@ export class HKMacauRegion implements IRegionDefinition {
     const streamer = inMacauArea ? this.macauStreamer : this.hkStreamer;
     if (!streamer) {
       onProgress?.(1, 1);
-      return;
+      return {
+        loadedChunks: 0,
+        totalChunks: 0,
+        pendingChunks: [],
+        glbLoaded: 0,
+        glbQueued: 0,
+        pendingGlbs: [],
+        timedOut: false,
+      };
     }
-    await streamer.preloadArea(playerX, playerZ, onProgress, timeoutMs);
-    if (!inMacauArea && !this.hk3dTiles?.isLive()) {
-      this.landsdLandmarks?.update(playerX, playerZ);
+
+    // 1. Preload surrounding chunks AND priority 150m LandsD GLBs concurrently
+    const glbBudgetMs = Math.min(3200, Math.floor(timeoutMs * 0.6));
+    const [gridRes, glbRes] = await Promise.all([
+      streamer.preloadArea(playerX, playerZ, onProgress, timeoutMs),
+      !inMacauArea && this.landsdLandmarks
+        ? this.landsdLandmarks.preloadNear(playerX, playerZ, 150, glbBudgetMs)
+        : Promise.resolve({ loaded: 0, queued: 0, pendingIds: [] as string[], timedOut: false }),
+    ]);
+
+    // 2. If any GLB loaded and added per-building exclusion rects, immediately ensure overlapping spawn chunks are rebuilt
+    let finalGridRes = gridRes;
+    const remainingMs = deadline - Date.now();
+    if (!inMacauArea && glbRes.loaded > 0 && remainingMs > 250) {
+      finalGridRes = await streamer.preloadArea(playerX, playerZ, onProgress, remainingMs);
     }
+
+    // Guarantee local buildings remain visible (zero holes / zero coarse-blob fallback)
+    this.ensureLocalBuildingsFallbackVisible();
+
+    return {
+      loadedChunks: finalGridRes.loaded,
+      totalChunks: finalGridRes.total,
+      pendingChunks: finalGridRes.pendingKeys,
+      glbLoaded: glbRes.loaded,
+      glbQueued: glbRes.queued,
+      pendingGlbs: glbRes.pendingIds,
+      timedOut: finalGridRes.timedOut || glbRes.timedOut,
+    };
   }
 
   setStreamQualityRadius(radius: number, quality?: QualityPreset): void {

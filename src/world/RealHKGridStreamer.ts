@@ -21,6 +21,13 @@ export interface StreamedLandmark {
   height: number;
 }
 
+export interface GridPreloadResult {
+  loaded: number;
+  total: number;
+  pendingKeys: string[];
+  timedOut: boolean;
+}
+
 interface ParsedChunkData {
   cx: number;
   cz: number;
@@ -174,6 +181,8 @@ export class RealHKGridStreamer {
   private quality: 'low' | 'medium' | 'high' = 'high';
   private exclusionRects: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }> = [];
   private suppressBuildingMeshes = false;
+  private localPlayerPosUniform = { value: new THREE.Vector3(242, 0, 29) };
+  private localMaxRadiusUniform = { value: 99999.0 };
   private lastRoadRoughness = 0.14;
   private lastWetReflect = 1.25;
   private lastNightFactor = 1.0;
@@ -191,18 +200,69 @@ export class RealHKGridStreamer {
     }
   }
 
+  /**
+   * Hybrid Street-Level Mode radial handoff:
+   * - Pass 94.0 when refined 3D Tiles skyline (> 90m) is active so crisp local buildings own 0m–94m
+   *   and hand off seamlessly to 3D Tiles skyline with zero z-fighting.
+   * - Pass 99999.0 when 3D Tiles is off/unready so all local buildings render at every distance.
+   */
+  setNearOnlyMaxRadius(radius: number): void {
+    this.localMaxRadiusUniform.value = radius;
+  }
+
+  setLocalPlayerPos(x: number, z: number): void {
+    this.localPlayerPosUniform.value.set(x, 0, z);
+  }
+
+  isLocalBuildingsVisible(): boolean {
+    return this.root.visible && !this.suppressBuildingMeshes;
+  }
+
   setQualityPreset(quality: 'low' | 'medium' | 'high'): void {
     this.quality = quality;
     this.applyEnvironmentTuning(this.lastRoadRoughness, this.lastWetReflect, this.lastNightFactor);
   }
 
   /**
-   * Hides ALL procedural visual meshes (roads, sidewalks, lamps, walls) when live F2
-   * photorealistic aerial 3D mesh is streaming, while keeping 100% of building colliders,
-   * real street/building names, and minimap road polylines active!
+   * Hides ALL procedural visual meshes when explicitly requested, while keeping building colliders,
+   * real street/building names, and minimap road polylines active.
    */
   setHideAllVisuals(hide: boolean): void {
     this.root.visible = !hide;
+  }
+
+  private injectHybridLocalRadiusCut(mat: THREE.MeshStandardMaterial, cacheKey: string): void {
+    const posU = this.localPlayerPosUniform;
+    const radU = this.localMaxRadiusUniform;
+    mat.customProgramCacheKey = () => cacheKey;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uLocalPlayerPos = posU;
+      shader.uniforms.uLocalMaxRadius = radU;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+varying vec3 vLocalBldgWorldPos;`
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+vLocalBldgWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform vec3 uLocalPlayerPos;
+uniform float uLocalMaxRadius;
+varying vec3 vLocalBldgWorldPos;`
+        )
+        .replace(
+          '#include <clipping_planes_fragment>',
+          `#include <clipping_planes_fragment>
+if (uLocalMaxRadius < 50000.0 && length(vLocalBldgWorldPos.xz - uLocalPlayerPos.xz) > uLocalMaxRadius) discard;`
+        );
+    };
   }
 
   // Shared materials per streamer instance (owned & cleanly disposed on teardown)
@@ -291,6 +351,7 @@ export class RealHKGridStreamer {
       m.roughness = idx === 0 ? 0.28 : idx === 3 ? 0.64 : 0.90;
       m.envMapIntensity = idx === 0 ? 0.72 : 0.24;
       m.emissiveIntensity = idx === 0 ? 0.20 : 0.12;
+      this.injectHybridLocalRadiusCut(m, `realhk-local-bldg-${theme}-${idx}`);
       return m;
     });
 
@@ -299,6 +360,7 @@ export class RealHKGridStreamer {
       roughness: 0.90,
       metalness: 0.04,
     });
+    this.injectHybridLocalRadiusCut(this.roofMat, `realhk-local-roof-${theme}`);
 
     this.initAsphaltPBRMaps();
     this.roadMat = this.createThemedRoadMaterial(false);
@@ -1040,15 +1102,16 @@ varying vec2 vShopUv;`
   }
 
   /**
-   * Awaits manifest + all surrounding city chunks within `streamRadius` of (playerX, playerZ)
-   * so buildings, roads, and neon props are fully built before hiding the Loading Screen.
+   * Awaits manifest + all surrounding city chunks within `streamRadius` (3x3 or 5x5 grid)
+   * of (playerX, playerZ) so buildings, roads, and neon props are fully built before hiding the Loading Screen.
    */
   async preloadArea(
     playerX: number,
     playerZ: number,
     onProgress?: (loaded: number, total: number) => void,
     timeoutMs = 6500
-  ): Promise<void> {
+  ): Promise<GridPreloadResult> {
+    this.setLocalPlayerPos(playerX, playerZ);
     const deadline = Date.now() + timeoutMs;
     const waitInit = Promise.race([
       this.init(),
@@ -1057,7 +1120,12 @@ varying vec2 vShopUv;`
     await waitInit;
     if (!this.manifest || this.disposed) {
       onProgress?.(1, 1);
-      return;
+      return {
+        loaded: 0,
+        total: 0,
+        pendingKeys: this.disposed ? [] : ['manifest.json'],
+        timedOut: !this.disposed && !this.manifest,
+      };
     }
 
     // Force a fresh streaming pass around target coordinates
@@ -1103,13 +1171,22 @@ varying vec2 vShopUv;`
     }
 
     onProgress?.(Math.min(done, total), total);
-    if (pending.length === 0) return;
+    if (pending.length > 0) {
+      const remainingMs = Math.max(250, deadline - Date.now());
+      await Promise.race([
+        Promise.allSettled(pending),
+        new Promise<void>((resolve) => setTimeout(resolve, remainingMs)),
+      ]);
+    }
 
-    const remainingMs = Math.max(250, deadline - Date.now());
-    await Promise.race([
-      Promise.allSettled(pending),
-      new Promise<void>((resolve) => setTimeout(resolve, remainingMs)),
-    ]);
+    const pendingKeys = neededKeys.filter((k) => !this.loaded.has(k));
+    const loadedCount = neededKeys.length - pendingKeys.length;
+    return {
+      loaded: loadedCount,
+      total: neededKeys.length,
+      pendingKeys,
+      timedOut: pendingKeys.length > 0 && Date.now() >= deadline - 10,
+    };
   }
 
   setStreamRadius(radius: number): void {
@@ -1125,16 +1202,32 @@ varying vec2 vShopUv;`
    * are cleanly omitted where real 3D models stand (zero overlap or z-fighting!).
    */
   setExclusionRects(rects: Array<{ minX: number; maxX: number; minZ: number; maxZ: number }>): void {
+    if (
+      rects.length === this.exclusionRects.length &&
+      rects.every((r, i) => {
+        const prev = this.exclusionRects[i];
+        return (
+          prev.minX === r.minX &&
+          prev.maxX === r.maxX &&
+          prev.minZ === r.minZ &&
+          prev.maxZ === r.maxZ
+        );
+      })
+    ) {
+      return;
+    }
+    const prevRects = this.exclusionRects;
     this.exclusionRects = rects;
     if (this.loaded.size > 0) {
       let unloadedAny = false;
       const cs = this.manifest?.chunkSize ?? 500;
+      const affectedRects = rects.length > 0 ? rects : prevRects;
       for (const [key, ch] of this.loaded.entries()) {
         const cMinX = ch.cx * cs;
         const cMaxX = cMinX + cs;
         const cMinZ = ch.cz * cs;
         const cMaxZ = cMinZ + cs;
-        const overlaps = rects.some(
+        const overlaps = affectedRects.some(
           (r) => r.maxX >= cMinX && r.minX <= cMaxX && r.maxZ >= cMinZ && r.minZ <= cMaxZ
         );
         if (overlaps) {

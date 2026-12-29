@@ -173,12 +173,46 @@ export class TaiwanRegion implements IRegionDefinition {
     playerZ: number,
     onProgress?: (loaded: number, total: number) => void,
     timeoutMs = 6500
-  ): Promise<void> {
+  ): Promise<import('../IRegionDefinition').RegionPreloadResult> {
     if (!this.twStreamer) {
       onProgress?.(1, 1);
-      return;
+      return {
+        loadedChunks: 0,
+        totalChunks: 0,
+        pendingChunks: [],
+        glbLoaded: 0,
+        glbQueued: 0,
+        pendingGlbs: [],
+        timedOut: false,
+      };
     }
-    await this.twStreamer.preloadArea(playerX, playerZ, onProgress, timeoutMs);
+    const res = await this.twStreamer.preloadArea(playerX, playerZ, onProgress, timeoutMs);
+    this.ensureLocalBuildingsFallbackVisible();
+    return {
+      loadedChunks: res.loaded,
+      totalChunks: res.total,
+      pendingChunks: res.pendingKeys,
+      glbLoaded: 0,
+      glbQueued: 0,
+      pendingGlbs: [],
+      timedOut: res.timedOut,
+    };
+  }
+
+  ensureLocalBuildingsFallbackVisible(): void {
+    this.twStreamer?.setHideAllVisuals(false);
+    this.twStreamer?.setSuppressBuildingMeshes(false);
+    this.twStreamer?.setNearOnlyMaxRadius(99999.0);
+  }
+
+  getVisualDiagnostics(): import('../IRegionDefinition').RegionVisualDiagnostics {
+    return {
+      localBldgOn: Boolean(this.twStreamer?.isLocalBuildingsVisible() ?? true),
+      tilesNearFine: 0,
+      tilesTotal: 0,
+      glbLoaded: 0,
+      glbQueued: 0,
+    };
   }
 
   setStreamQualityRadius(radius: number, quality?: import('../../core/types').QualityPreset): void {
