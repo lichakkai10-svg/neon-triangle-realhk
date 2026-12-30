@@ -2,7 +2,10 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
+import { HKFilmGradeShader, HKWetRoadReflectorShader } from '../rendering/HKFilmGradeShader';
 import type {
   CameraMode,
   InteractiveZone,
@@ -85,6 +88,8 @@ export class GameEngine {
   private activeFightClub = false;
   private composer: EffectComposer | null = null;
   private bloomPass: UnrealBloomPass | null = null;
+  private filmGradePass: ShaderPass | null = null;
+  private roadReflector: Reflector | null = null;
   private lastSceneDrawCalls = 0;
   private minimapTimer = 0;
   private interiorAnchorPos: { x: number; z: number } | null = null;
@@ -148,7 +153,7 @@ export class GameEngine {
     this.input = new InputManager(canvas);
     this.input.setTouchOverride(this.saveState.touchEnabledOverride);
 
-    // 3b. HDR Post-Processing Composer (High-threshold selective UnrealBloomPass for neon, streetlights & vehicle lights only)
+    // 3b. HDR Post-Processing Composer (Selective Bloom + Hong Kong Neo-Noir Film Color Grading)
     this.composer = new EffectComposer(this.renderer);
     const renderPass = new RenderPass(this.scene, this.cameraCtrl.camera);
     const origRenderPass = renderPass.render.bind(renderPass);
@@ -164,8 +169,33 @@ export class GameEngine {
       1.05
     );
     this.composer.addPass(this.bloomPass);
+    this.filmGradePass = new ShaderPass(HKFilmGradeShader);
+    this.composer.addPass(this.filmGradePass);
     this.composer.addPass(new OutputPass());
     this.applyRendererSize();
+
+    // 3c. Real-time Planar Mirror Reflection overlay for wet roads (enabled ONLY on 'high' preset during wet weather)
+    const reflGeo = new THREE.PlaneGeometry(180, 180);
+    const refl = new Reflector(reflGeo, {
+      clipBias: 0.004,
+      textureWidth: 320,
+      textureHeight: 320,
+      color: 0xd8e6f8,
+      multisample: 0,
+      shader: HKWetRoadReflectorShader,
+    });
+    refl.rotation.x = -Math.PI / 2;
+    refl.position.set(242, 0.055, 29);
+    const reflMat = refl.material as THREE.ShaderMaterial;
+    reflMat.transparent = true;
+    reflMat.depthWrite = false;
+    reflMat.polygonOffset = true;
+    reflMat.polygonOffsetFactor = -3;
+    reflMat.polygonOffsetUnits = -3;
+    refl.renderOrder = 2;
+    refl.visible = false;
+    this.scene.add(refl);
+    this.roadReflector = refl;
 
     const contactShadowMat = this.textures.createContactShadowMaterial();
     this.vehicles = new VehicleManager(this.scene, this.assets, contactShadowMat);
@@ -691,9 +721,41 @@ export class GameEngine {
     // Selective Bloom: high luminance threshold (>1.12) so ONLY HDR vehicle lights,
     // police sirens, streetlights, and sharp neon sign tubes glow—zero building glare
     if (this.bloomPass) {
-      this.bloomPass.strength = day01 > 0.8 ? 0.06 : 0.24;
+      this.bloomPass.strength = day01 > 0.8 ? 0.06 : 0.26;
       this.bloomPass.threshold = day01 > 0.8 ? 1.24 : 1.12;
-      this.bloomPass.radius = day01 > 0.8 ? 0.16 : 0.24;
+      this.bloomPass.radius = day01 > 0.8 ? 0.16 : 0.26;
+    }
+
+    // Filmic Hong Kong Neo-Noir Color Grading (cool indigo-teal shadows + warm tungsten highlights + subtle 35mm grain)
+    const isWetWeather = wNow === 'rain_night' || wNow === 'typhoon_t8';
+    if (this.filmGradePass) {
+      const u = this.filmGradePass.uniforms;
+      u.uGradeStrength.value = day01 > 0.8 ? 0.20 : wNow === 'typhoon_t8' ? 0.88 : 0.82;
+      u.uVignette.value = day01 > 0.8 ? 0.08 : wNow === 'typhoon_t8' ? 0.34 : 0.26;
+      u.uGrainAmount.value = day01 > 0.8 ? 0.004 : 0.012;
+      u.uTime.value = this.elapsed;
+    }
+
+    // Real-time Wet-Road Planar Mirror Reflection (active on 'high' preset during wet street-level gameplay)
+    if (this.roadReflector) {
+      const rx = this.inMenu ? 242 : p.x;
+      const rz = this.inMenu ? 29 : p.z;
+      const ry = this.inMenu ? 0 : p.y;
+      const showPlanar =
+        this.saveState.quality === 'high' &&
+        isWetWeather &&
+        !this.interiors.isInside() &&
+        Math.abs(ry) < 2.8;
+      this.roadReflector.visible = showPlanar;
+      if (showPlanar) {
+        const snapX = Math.round(rx / 8) * 8;
+        const snapZ = Math.round(rz / 8) * 8;
+        this.roadReflector.position.set(snapX, 0.055, snapZ);
+        const rm = this.roadReflector.material as THREE.ShaderMaterial;
+        rm.uniforms.uPlayerPos.value.set(rx, 0, rz);
+        rm.uniforms.uTime.value = this.elapsed;
+        rm.uniforms.uStrength.value = wNow === 'typhoon_t8' ? 0.54 : 0.44;
+      }
     }
 
     if (this.inMenu) {

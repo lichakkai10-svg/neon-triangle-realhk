@@ -49,6 +49,7 @@ interface ParsedChunkData {
 interface ChunkPropBatch {
   lampPoles: THREE.Matrix4[];
   lampHeads: THREE.Matrix4[];
+  lampBeams: THREE.Matrix4[];
   railings: THREE.Matrix4[];
   treeTrunks: THREE.Matrix4[];
   treeCrowns: Array<{ matrix: THREE.Matrix4; color: [number, number, number] }>;
@@ -295,6 +296,8 @@ if (uLocalMaxRadius < 50000.0 && length(vLocalBldgWorldPos.xz - uLocalPlayerPos.
   private poleMat: THREE.MeshStandardMaterial;
   private landMat: THREE.MeshStandardMaterial;
   private lampHeadMat: THREE.MeshBasicMaterial;
+  private lampBeamMat: THREE.ShaderMaterial;
+  private lampBeamOpacityUniform = { value: 0.16 };
   private neonBoardMat: THREE.MeshBasicMaterial;
   private neonNightUniform = { value: 1.48 };
   private treeTrunkMat: THREE.MeshStandardMaterial;
@@ -314,6 +317,7 @@ if (uLocalMaxRadius < 50000.0 && length(vLocalBldgWorldPos.xz - uLocalPlayerPos.
   private instancedPropsGroup = new THREE.Group();
   private lampPoleInst: THREE.InstancedMesh | null = null;
   private lampHeadInst: THREE.InstancedMesh | null = null;
+  private lampBeamInst: THREE.InstancedMesh | null = null;
   private railingInst: THREE.InstancedMesh | null = null;
   private treeTrunkInst: THREE.InstancedMesh | null = null;
   private treeCrownInst: THREE.InstancedMesh | null = null;
@@ -327,6 +331,7 @@ if (uLocalMaxRadius < 50000.0 && length(vLocalBldgWorldPos.xz - uLocalPlayerPos.
   private acUnitInst: THREE.InstancedMesh | null = null;
   private propShadowInst: THREE.InstancedMesh | null = null;
   private sharedUnitBox = new THREE.BoxGeometry(1, 1, 1);
+  private sharedBeamGeo = new THREE.ConeGeometry(2.65, 7.2, 10, 1, true);
   private sharedNeonGeo = new THREE.BoxGeometry(1, 1, 0.12);
   private sharedStorefrontGeo = new THREE.BoxGeometry(1, 1, 1);
   private sharedTrashBinGeo = new THREE.CylinderGeometry(0.24, 0.22, 0.92, 8);
@@ -404,6 +409,8 @@ if (uLocalMaxRadius < 50000.0 && length(vLocalBldgWorldPos.xz - uLocalPlayerPos.
       color: new THREE.Color(1.62, 1.38, 0.96),
       toneMapped: false,
     });
+    // Soft Fresnel-faded volumetric light cones in the rain mist (+1 draw call for all streetlamps!)
+    this.lampBeamMat = this.createVolumetricLampBeamMaterial();
     // Crisp, sharp InstancedMesh Hong Kong / Macau / Taiwan neon shop signboard atlas (per-instance UV tile!)
     this.neonBoardMat = this.createHKNeonAtlasMaterial();
     // Crisp modular 0m–6m Hong Kong ground-floor storefronts (shutters, convenience stores, cha chaan teng, pharmacies)
@@ -451,6 +458,56 @@ if (uLocalMaxRadius < 50000.0 && length(vLocalBldgWorldPos.xz - uLocalPlayerPos.
       metalness: 0.02,
     });
     this.propShadowMat = this.textures.createContactShadowMaterial();
+  }
+
+  private createVolumetricLampBeamMaterial(): THREE.ShaderMaterial {
+    return new THREE.ShaderMaterial({
+      uniforms: {
+        uOpacity: this.lampBeamOpacityUniform,
+        uColor: { value: new THREE.Color('#ffcf86') },
+      },
+      vertexShader: /* glsl */ `
+        varying vec2 vUv;
+        varying vec3 vWorldNormal;
+        varying vec3 vWorldPos;
+        void main() {
+          vUv = uv;
+          #ifdef USE_INSTANCING
+            vec4 wp = modelMatrix * instanceMatrix * vec4(position, 1.0);
+            vWorldNormal = normalize(mat3(modelMatrix) * mat3(instanceMatrix) * normal);
+          #else
+            vec4 wp = modelMatrix * vec4(position, 1.0);
+            vWorldNormal = normalize(mat3(modelMatrix) * normal);
+          #endif
+          vWorldPos = wp.xyz;
+          gl_Position = projectionMatrix * viewMatrix * wp;
+        }
+      `,
+      fragmentShader: /* glsl */ `
+        uniform float uOpacity;
+        uniform vec3 uColor;
+        varying vec2 vUv;
+        varying vec3 vWorldNormal;
+        varying vec3 vWorldPos;
+        void main() {
+          if (uOpacity <= 0.005) discard;
+          vec3 viewDir = normalize(cameraPosition - vWorldPos);
+          // Soft Fresnel edge falloff eliminates hard cone silhouettes
+          float edgeSoft = pow(abs(dot(normalize(vWorldNormal), viewDir)), 1.75);
+          // Smooth vertical fog beam fade from lamp head (vUv.y = 1) down to wet street (vUv.y = 0)
+          float verticalFade = smoothstep(0.0, 0.78, vUv.y) * (1.0 - smoothstep(0.92, 1.0, vUv.y) * 0.35);
+          // Gentle distance fade so distant cones merge cleanly into night mist
+          float distFade = 1.0 - smoothstep(75.0, 175.0, length(cameraPosition - vWorldPos));
+          float alpha = uOpacity * edgeSoft * verticalFade * distFade;
+          if (alpha <= 0.003) discard;
+          gl_FragColor = vec4(uColor * (0.85 + vUv.y * 0.4), alpha);
+        }
+      `,
+      transparent: true,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+      blending: THREE.AdditiveBlending,
+    });
   }
 
   /**
@@ -697,18 +754,18 @@ float bIsRefuge = step(62.0, bHeight) * step(30.0, bWy) * step(bWy, bHeight - 8.
 
     const isWet = roadRoughness < 0.35;
     // RoughnessMap carries glossy wet puddles (~0.09) mixed with matte asphalt (~0.80)
-    const targetRoadRough = isWet ? 0.84 : 0.96;
-    const targetRoadMetal = isWet ? 0.12 : 0.04;
-    const targetEnv = isWet ? (this.quality === 'high' ? 1.15 : 0.78) : 0.34;
-    // Subtle clearcoat wetness reflection ONLY on 'high' preset during wet weather!
-    const targetClearcoat = isWet && this.quality === 'high' ? 0.78 : 0.0;
+    const targetRoadRough = isWet ? 0.78 : 0.96;
+    const targetRoadMetal = isWet ? 0.16 : 0.04;
+    const targetEnv = isWet ? (this.quality === 'high' ? 1.35 : 0.96) : 0.34;
+    // Crisp wet-mirror clearcoat sheen on medium & high during wet weather
+    const targetClearcoat = isWet ? (this.quality === 'high' ? 0.92 : this.quality === 'medium' ? 0.55 : 0.0) : 0.0;
 
     for (const rm of [this.roadMat, this.highwayMat, this.intersectionMat]) {
       rm.roughness = targetRoadRough;
       rm.metalness = targetRoadMetal;
       rm.envMapIntensity = targetEnv;
       rm.clearcoat = targetClearcoat;
-      rm.clearcoatRoughness = 0.14;
+      rm.clearcoatRoughness = 0.10;
       rm.needsUpdate = true;
     }
 
@@ -720,6 +777,11 @@ float bIsRefuge = step(62.0, bHeight) * step(30.0, bWy) * step(bWy, bHeight - 8.
     this.bldgNightUniform.value = 0.08 + nightFactor * 0.78;
     this.buildingAtlasMat.emissiveIntensity = 0.14 + nightFactor * 0.76;
     this.buildingAtlasMat.envMapIntensity = 0.35 + (isWet ? 0.38 : 0.18);
+
+    // Volumetric streetlamp fog beams glow softly in rainy night & typhoon mist; hidden in dry daylight
+    const mistFactor = isWet ? 1.0 : 0.35;
+    this.lampBeamOpacityUniform.value =
+      this.quality === 'low' ? 0.0 : Math.max(0, (nightFactor - 0.18) * 0.20 * mistFactor);
 
     // Only bright neon tubes & streetlamp heads push past luminance 1.12 to trigger tight selective Bloom!
     this.neonNightUniform.value = 0.78 + nightFactor * 0.78;
@@ -1652,6 +1714,7 @@ varying vec2 vShopUv;`
     const props: ChunkPropBatch = {
       lampPoles: [],
       lampHeads: [],
+      lampBeams: [],
       railings: [],
       treeTrunks: [],
       treeCrowns: [],
@@ -2095,6 +2158,8 @@ varying vec2 vShopUv;`
               pushInstMatrix(props.lampPoles, mx, 0.18 + 3.8, mz, 0.2, 7.6, 0.2, 0);
               pushInstMatrix(props.lampPoles, (mx + armX) * 0.5, 0.18 + 7.55, (mz + armZ) * 0.5, 0.14, 0.12, 1.7, armYaw);
               pushInstMatrix(props.lampHeads, armX, 0.18 + 7.42, armZ, 0.56, 0.14, 0.38, armYaw);
+              // Volumetric rain-mist light cone hanging from the streetlamp head down to wet pavement
+              pushInstMatrix(props.lampBeams, armX, 0.18 + 3.82, armZ, 1.0, 1.0, 1.0, 0);
               // Grounded soft contact shadow under lamp base
               pushInstMatrix(props.propShadows, mx, 0.21, mz, 1.25, 1, 1.25, 0);
 
@@ -2426,6 +2491,7 @@ varying vec2 vShopUv;`
     };
     clearInst(this.lampPoleInst);
     clearInst(this.lampHeadInst);
+    clearInst(this.lampBeamInst);
     clearInst(this.railingInst);
     clearInst(this.treeTrunkInst);
     clearInst(this.treeCrownInst);
@@ -2441,6 +2507,7 @@ varying vec2 vShopUv;`
 
     this.lampPoleInst = null;
     this.lampHeadInst = null;
+    this.lampBeamInst = null;
     this.railingInst = null;
     this.treeTrunkInst = null;
     this.treeCrownInst = null;
@@ -2458,6 +2525,7 @@ varying vec2 vShopUv;`
 
     const lampPoles: THREE.Matrix4[] = [];
     const lampHeads: THREE.Matrix4[] = [];
+    const lampBeams: THREE.Matrix4[] = [];
     const railings: THREE.Matrix4[] = [];
     const treeTrunks: THREE.Matrix4[] = [];
     const treeCrowns: Array<{ matrix: THREE.Matrix4; color: [number, number, number] }> = [];
@@ -2474,6 +2542,7 @@ varying vec2 vShopUv;`
     for (const ch of this.loaded.values()) {
       lampPoles.push(...ch.props.lampPoles);
       lampHeads.push(...ch.props.lampHeads);
+      lampBeams.push(...ch.props.lampBeams);
       railings.push(...ch.props.railings);
       treeTrunks.push(...ch.props.treeTrunks);
       treeCrowns.push(...ch.props.treeCrowns);
@@ -2504,6 +2573,8 @@ varying vec2 vShopUv;`
 
     this.lampPoleInst = buildSimple(lampPoles, this.sharedUnitBox, this.poleMat);
     this.lampHeadInst = buildSimple(lampHeads, this.sharedUnitBox, this.lampHeadMat);
+    this.lampBeamInst = buildSimple(lampBeams, this.sharedBeamGeo, this.lampBeamMat);
+    if (this.lampBeamInst) this.lampBeamInst.renderOrder = 3;
     this.railingInst = buildSimple(railings, this.sharedUnitBox, this.railingMat);
     this.treeTrunkInst = buildSimple(treeTrunks, this.sharedTrunkGeo, this.treeTrunkMat);
     this.trashBinInst = buildSimple(trashBins, this.sharedTrashBinGeo, this.trashBinMat);
@@ -2687,6 +2758,7 @@ varying vec2 vShopUv;`
     this.rebuildInstancedProps();
     this.parentGroup.remove(this.root);
     this.sharedUnitBox.dispose();
+    this.sharedBeamGeo.dispose();
     this.sharedNeonGeo.dispose();
     this.sharedStorefrontGeo.dispose();
     this.sharedTrashBinGeo.dispose();
@@ -2708,6 +2780,7 @@ varying vec2 vShopUv;`
     this.poleMat.dispose();
     this.landMat.dispose();
     this.lampHeadMat.dispose();
+    this.lampBeamMat.dispose();
     this.neonBoardMat.dispose();
     this.storefrontMat.dispose();
     this.trashBinMat.dispose();
