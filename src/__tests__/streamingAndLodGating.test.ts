@@ -6,6 +6,25 @@ import {
 } from '../world/HK3DTilesStreamer';
 import { LandsDLandmarkStreamer } from '../world/LandsDLandmarkStreamer';
 import { CollisionWorld } from '../physics/CollisionWorld';
+import { pickHKBuildingStyle } from '../assets/HKFacadeAtlasBuilder';
+
+describe('HKFacadeAtlasBuilder district architectural diversity', () => {
+  it('assigns multiple distinct Hong Kong architectural styles across Central and Mong Kok buildings', () => {
+    const centralStyles = new Set<number>();
+    const mongKokStyles = new Set<number>();
+    for (let i = 0; i < 24; i++) {
+      centralStyles.add(pickHKBuildingStyle(242 + i * 18, 29 + i * 11, 20 + (i % 6) * 28, i, i & 3, 'hk'));
+      mongKokStyles.add(pickHKBuildingStyle(1180 + i * 14, -4300 + i * 9, 14 + (i % 5) * 14, i, i & 3, 'hk'));
+    }
+    expect(centralStyles.size).toBeGreaterThanOrEqual(5);
+    expect(mongKokStyles.size).toBeGreaterThanOrEqual(4);
+    // Mong Kok should include authentic weathered Tong Lau (style 4)
+    expect(mongKokStyles.has(4)).toBe(true);
+    // Central should include curtain-wall glass (style 0) and granite bank towers (style 1)
+    expect(centralStyles.has(0)).toBe(true);
+    expect(centralStyles.has(1)).toBe(true);
+  });
+});
 
 describe('HK3DTilesStreamer distance + LOD quality gating', () => {
   it('never marks skylineReady on coarse root tiles even if 10+ loaded', () => {

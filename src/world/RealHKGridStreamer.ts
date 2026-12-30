@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import type { CollisionWorld } from '../physics/CollisionWorld';
 import type { PBRTextureFactory } from '../assets/PBRTextureFactory';
+import { buildHKFacadeAtlas, pickHKBuildingStyle } from '../assets/HKFacadeAtlasBuilder';
 
 export type GridTheme = 'hk' | 'macau' | 'taiwan';
 
@@ -58,6 +59,7 @@ interface ChunkPropBatch {
   trafficLamps: Array<{ matrix: THREE.Matrix4; color: [number, number, number] }>;
   coneBarriers: THREE.Matrix4[];
   rooftopBlocks: THREE.Matrix4[];
+  acUnits: THREE.Matrix4[];
   propShadows: THREE.Matrix4[];
 }
 
@@ -94,13 +96,19 @@ interface GeoAccumulator {
   norm: number[];
   uv: number[];
   col?: number[];
+  style?: number[];
+  meta?: number[];
   idx: number[];
 }
 
-function createAcc(withColor = false): GeoAccumulator {
-  return withColor
-    ? { pos: [], norm: [], uv: [], col: [], idx: [] }
-    : { pos: [], norm: [], uv: [], idx: [] };
+function createAcc(withColor = false, withBuildingMeta = false): GeoAccumulator {
+  const acc: GeoAccumulator = { pos: [], norm: [], uv: [], idx: [] };
+  if (withColor) acc.col = [];
+  if (withBuildingMeta) {
+    acc.style = [];
+    acc.meta = [];
+  }
+  return acc;
 }
 
 function accToGeometry(acc: GeoAccumulator): THREE.BufferGeometry | null {
@@ -111,6 +119,12 @@ function accToGeometry(acc: GeoAccumulator): THREE.BufferGeometry | null {
   geo.setAttribute('uv', new THREE.Float32BufferAttribute(acc.uv, 2));
   if (acc.col && acc.col.length > 0) {
     geo.setAttribute('color', new THREE.Float32BufferAttribute(acc.col, 3));
+  }
+  if (acc.style && acc.style.length > 0) {
+    geo.setAttribute('aBldgStyle', new THREE.Float32BufferAttribute(acc.style, 1));
+  }
+  if (acc.meta && acc.meta.length > 0) {
+    geo.setAttribute('aBldgMeta', new THREE.Float32BufferAttribute(acc.meta, 3));
   }
   geo.setIndex(acc.idx);
   geo.computeBoundingSphere();
@@ -198,6 +212,9 @@ export class RealHKGridStreamer {
     if (this.rooftopInst) {
       this.rooftopInst.visible = !suppress;
     }
+    if (this.acUnitInst) {
+      this.acUnitInst.visible = !suppress;
+    }
   }
 
   /**
@@ -266,7 +283,8 @@ if (uLocalMaxRadius < 50000.0 && length(vLocalBldgWorldPos.xz - uLocalPlayerPos.
   }
 
   // Shared materials per streamer instance (owned & cleanly disposed on teardown)
-  private buildingMats: THREE.MeshStandardMaterial[];
+  private buildingAtlasMat: THREE.MeshStandardMaterial;
+  private bldgNightUniform = { value: 0.78 };
   private roofMat: THREE.MeshStandardMaterial;
   private roadMat: THREE.MeshPhysicalMaterial;
   private highwayMat: THREE.MeshPhysicalMaterial;
@@ -287,6 +305,7 @@ if (uLocalMaxRadius < 50000.0 && length(vLocalBldgWorldPos.xz - uLocalPlayerPos.
   private busStopMat: THREE.MeshStandardMaterial;
   private trafficLampMat: THREE.MeshBasicMaterial;
   private coneBarrierMat: THREE.MeshStandardMaterial;
+  private acUnitMat: THREE.MeshStandardMaterial;
   private asphaltNormalTex: THREE.Texture | null = null;
   private asphaltRoughTex: THREE.Texture | null = null;
   private ownedTextures: THREE.Texture[] = [];
@@ -305,6 +324,7 @@ if (uLocalMaxRadius < 50000.0 && length(vLocalBldgWorldPos.xz - uLocalPlayerPos.
   private trafficLampInst: THREE.InstancedMesh | null = null;
   private coneBarrierInst: THREE.InstancedMesh | null = null;
   private rooftopInst: THREE.InstancedMesh | null = null;
+  private acUnitInst: THREE.InstancedMesh | null = null;
   private propShadowInst: THREE.InstancedMesh | null = null;
   private sharedUnitBox = new THREE.BoxGeometry(1, 1, 1);
   private sharedNeonGeo = new THREE.BoxGeometry(1, 1, 0.12);
@@ -334,26 +354,9 @@ if (uLocalMaxRadius < 50000.0 && length(vLocalBldgWorldPos.xz - uLocalPlayerPos.
     this.instancedPropsGroup.name = `InstancedStreetProps_${theme}`;
     this.root.add(this.instancedPropsGroup);
 
-    // Clone theme-appropriate PBR facade materials: crisp glass curtain walls vs dark matte concrete/tong-lau (no pink/cyan wash)
-    const styleNames =
-      theme === 'macau'
-        ? (['macau_gold', 'macau_colonial', 'hk_hblock', 'hk_industrial'] as const)
-        : theme === 'taiwan'
-          ? (['hk_glass', 'tw_tile', 'hk_hblock', 'hk_industrial'] as const)
-          : (['hk_glass', 'hk_tonglau', 'hk_hblock', 'hk_industrial'] as const);
-
-    this.buildingMats = styleNames.map((st, idx) => {
-      const baseMat = this.textures.getFacadeMaterial(st);
-      const m = baseMat.clone();
-      m.vertexColors = true;
-      // Glass curtain wall (idx=0) has subtle reflection; concrete/tong-lau/H-block stay dark matte!
-      m.metalness = idx === 0 ? 0.34 : idx === 3 ? 0.12 : 0.03;
-      m.roughness = idx === 0 ? 0.28 : idx === 3 ? 0.64 : 0.90;
-      m.envMapIntensity = idx === 0 ? 0.72 : 0.24;
-      m.emissiveIntensity = idx === 0 ? 0.20 : 0.12;
-      this.injectHybridLocalRadiusCut(m, `realhk-local-bldg-${theme}-${idx}`);
-      return m;
-    });
+    // 8-Style Authentic Hong Kong PBR Facade Atlas (Albedo + Normal + Roughness + Emissive)
+    // with per-building seed, unique night window illumination, podium, fire refuge floor & parapet!
+    this.buildingAtlasMat = this.createHKBuildingAtlasMaterial();
 
     this.roofMat = new THREE.MeshStandardMaterial({
       color: '#252c36',
@@ -430,6 +433,13 @@ if (uLocalMaxRadius < 50000.0 && length(vLocalBldgWorldPos.xz - uLocalPlayerPos.
       roughness: 0.48,
       metalness: 0.06,
     });
+    // Exterior Hong Kong split-AC condenser unit casing (matte weathered off-white metal)
+    this.acUnitMat = new THREE.MeshStandardMaterial({
+      color: '#9ca09e',
+      roughness: 0.72,
+      metalness: 0.22,
+    });
+    this.injectHybridLocalRadiusCut(this.acUnitMat, `realhk-local-ac-${theme}`);
     this.treeTrunkMat = new THREE.MeshStandardMaterial({
       color: '#4e3e30',
       roughness: 0.94,
@@ -441,6 +451,159 @@ if (uLocalMaxRadius < 50000.0 && length(vLocalBldgWorldPos.xz - uLocalPlayerPos.
       metalness: 0.02,
     });
     this.propShadowMat = this.textures.createContactShadowMaterial();
+  }
+
+  /**
+   * Builds the single merged 8-style authentic Hong Kong PBR facade material with:
+   * - Synchronized 2048x1024 Albedo + Normal + Roughness + Emissive 4x2 atlas
+   * - Mip-safe `textureGrad` sampling (zero tile-wrap seam lines!)
+   * - Per-building seed horizontal offset/flip + unique per-window night illumination
+   * - Ground-floor podium recess, HK fire refuge floor band, roof parapet & hybrid 0–94m near cut
+   */
+  private createHKBuildingAtlasMaterial(): THREE.MeshStandardMaterial {
+    const suite = buildHKFacadeAtlas(this.theme, 8);
+    if (!suite) {
+      return new THREE.MeshStandardMaterial({
+        color: '#525a66',
+        vertexColors: true,
+        roughness: 0.75,
+        metalness: 0.14,
+      });
+    }
+
+    this.ownedTextures.push(suite.albedoMap, suite.normalMap, suite.roughnessMap, suite.emissiveMap);
+
+    const mat = new THREE.MeshStandardMaterial({
+      color: '#ffffff',
+      map: suite.albedoMap,
+      normalMap: suite.normalMap,
+      normalScale: new THREE.Vector2(1.15, 1.15),
+      roughnessMap: suite.roughnessMap,
+      emissiveMap: suite.emissiveMap,
+      emissive: new THREE.Color('#ffffff'),
+      emissiveIntensity: 0.78,
+      vertexColors: true,
+      roughness: 1.0,
+      metalness: 0.18,
+      envMapIntensity: 0.65,
+    });
+
+    const posU = this.localPlayerPosUniform;
+    const radU = this.localMaxRadiusUniform;
+    const nightU = this.bldgNightUniform;
+
+    mat.customProgramCacheKey = () => `realhk-8style-atlas-v1-${this.theme}`;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uLocalPlayerPos = posU;
+      shader.uniforms.uLocalMaxRadius = radU;
+      shader.uniforms.uBldgNightFactor = nightU;
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+attribute float aBldgStyle;
+attribute vec3 aBldgMeta;
+varying float vBldgStyle;
+varying vec3 vBldgMeta;
+varying vec2 vBldgRawUv;
+varying vec3 vLocalBldgWorldPos;`
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+vBldgStyle = aBldgStyle;
+vBldgMeta = aBldgMeta;
+vBldgRawUv = uv;
+vLocalBldgWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform vec3 uLocalPlayerPos;
+uniform float uLocalMaxRadius;
+uniform float uBldgNightFactor;
+varying float vBldgStyle;
+varying vec3 vBldgMeta;
+varying vec2 vBldgRawUv;
+varying vec3 vLocalBldgWorldPos;
+float hkBldgHash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}`
+        )
+        .replace(
+          '#include <clipping_planes_fragment>',
+          `#include <clipping_planes_fragment>
+if (uLocalMaxRadius < 50000.0 && length(vLocalBldgWorldPos.xz - uLocalPlayerPos.xz) > uLocalMaxRadius) discard;
+float bStyle = floor(vBldgStyle + 0.5);
+float bCol = mod(bStyle, 4.0);
+float bRow = floor(bStyle * 0.25);
+float bSeed = vBldgMeta.x;
+float bHeight = vBldgMeta.y;
+float flipU = bSeed > 0.5 ? -1.0 : 1.0;
+vec2 bRawUv = vec2(vBldgRawUv.x * flipU + vBldgMeta.z, vBldgRawUv.y);
+vec2 bGradDx = dFdx(bRawUv) * vec2(0.246, 0.492);
+vec2 bGradDy = dFdy(bRawUv) * vec2(0.246, 0.492);
+vec2 bCellUv = vec2(0.008 + fract(bRawUv.x) * 0.984, 0.008 + fract(bRawUv.y) * 0.984);
+vec2 bAtlasUv = vec2((bCol + bCellUv.x) * 0.25, (1.0 - bRow) * 0.5 + bCellUv.y * 0.5);
+float bWy = vLocalBldgWorldPos.y;
+float bIsPodium = 1.0 - smoothstep(3.6, 4.6, bWy);
+float bIsParapet = smoothstep(max(4.0, bHeight - 1.5), max(4.5, bHeight - 0.7), bWy);
+float bIsRefuge = step(62.0, bHeight) * step(30.0, bWy) * step(bWy, bHeight - 8.0) * (1.0 - step(3.2, mod(bWy - 36.0, 50.0)));`
+        )
+        .replace(
+          '#include <map_fragment>',
+          `#ifdef USE_MAP
+  vec4 sampledDiffuseColor = textureGrad( map, bAtlasUv, bGradDx, bGradDy );
+  diffuseColor *= sampledDiffuseColor;
+  diffuseColor.rgb *= mix(1.0, 0.48, bIsPodium);
+  diffuseColor.rgb *= mix(1.0, 0.36, bIsRefuge);
+  diffuseColor.rgb *= mix(1.0, 0.52, bIsParapet);
+#endif`
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          `float roughnessFactor = roughness;
+#ifdef USE_ROUGHNESSMAP
+  vec4 texelRoughness = textureGrad( roughnessMap, bAtlasUv, bGradDx, bGradDy );
+  roughnessFactor *= texelRoughness.g;
+  roughnessFactor = mix(roughnessFactor, 0.88, max(bIsParapet, bIsRefuge));
+#endif`
+        )
+        .replace(
+          '#include <normal_fragment_maps>',
+          `#ifdef USE_NORMALMAP_TANGENTSPACE
+  vec3 mapN = textureGrad( normalMap, bAtlasUv, bGradDx, bGradDy ).xyz * 2.0 - 1.0;
+  mapN.xy *= normalScale;
+  normal = normalize( tbn * mapN );
+#endif`
+        )
+        .replace(
+          '#include <emissivemap_fragment>',
+          `#ifdef USE_EMISSIVEMAP
+  vec4 emissiveColor = textureGrad( emissiveMap, bAtlasUv, bGradDx, bGradDy );
+  float wFloor = floor(max(0.0, bWy) / 3.2);
+  float wBay = floor(bRawUv.x * 6.0);
+  float occRnd = hkBldgHash21(vec2(wBay + floor(bSeed * 97.0), wFloor + floor(bSeed * 53.0)));
+  float bandRnd = hkBldgHash21(vec2(floor(bSeed * 41.0), wFloor));
+  float isTower = step(bStyle, 2.5);
+  float occThresh = isTower > 0.5 ? 0.52 : 0.62;
+  float litWindow = max(step(occThresh, occRnd), isTower * step(0.84, bandRnd) * step(0.28, occRnd));
+  vec3 tempTint = occRnd > 0.86
+    ? vec3(0.82, 0.92, 1.05)
+    : (occRnd > 0.68 ? vec3(1.04, 0.94, 0.78) : vec3(1.08, 0.86, 0.60));
+  float podiumLit = bIsPodium * step(0.42, hkBldgHash21(vec2(wBay, floor(bSeed * 31.0)))) * 0.42;
+  float winFactor = max(litWindow * (1.0 - bIsPodium), podiumLit) * (1.0 - bIsRefuge) * (1.0 - bIsParapet);
+  totalEmissiveRadiance *= emissiveColor.rgb * tempTint * winFactor * uBldgNightFactor;
+#endif`
+        );
+    };
+
+    return mat;
   }
 
   /**
@@ -553,14 +716,12 @@ if (uLocalMaxRadius < 50000.0 && length(vLocalBldgWorldPos.xz - uLocalPlayerPos.
     this.sidewalkMat.metalness = isWet ? 0.08 : 0.03;
     this.sidewalkMat.envMapIntensity = isWet ? 0.45 : 0.25;
 
-    // Keep building emissive intensity strictly below selective bloom threshold (1.05) so walls never wash out!
-    this.buildingMats.forEach((bm, idx) => {
-      const baseGlow = idx === 0 ? 0.08 : 0.05;
-      const nightGlow = idx === 0 ? 0.54 : 0.32;
-      bm.emissiveIntensity = baseGlow + nightFactor * nightGlow;
-    });
+    // Keep building window glow strictly below selective bloom threshold (1.12) so walls stay crisp & glare-free!
+    this.bldgNightUniform.value = 0.08 + nightFactor * 0.78;
+    this.buildingAtlasMat.emissiveIntensity = 0.14 + nightFactor * 0.76;
+    this.buildingAtlasMat.envMapIntensity = 0.35 + (isWet ? 0.38 : 0.18);
 
-    // Only bright neon tubes & streetlamp heads push past luminance 1.05 to trigger tight selective Bloom!
+    // Only bright neon tubes & streetlamp heads push past luminance 1.12 to trigger tight selective Bloom!
     this.neonNightUniform.value = 0.78 + nightFactor * 0.78;
     const lampBoost = 0.75 + nightFactor * 0.95;
     this.lampHeadMat.color.setRGB(lampBoost * 1.12, lampBoost * 0.95, lampBoost * 0.68);
@@ -1501,6 +1662,7 @@ varying vec2 vShopUv;`
       trafficLamps: [],
       coneBarriers: [],
       rooftopBlocks: [],
+      acUnits: [],
       propShadows: [],
     };
     const propDummy = new THREE.Object3D();
@@ -1998,49 +2160,49 @@ varying vec2 vShopUv;`
       group.add(m);
     }
 
-    // 3. Merged Extruded Real Buildings with Exact World-Space UV Tiling + Crisp Scaled Shop Neon!
-    const wallAccs: GeoAccumulator[] = [
-      createAcc(true),
-      createAcc(true),
-      createAcc(true),
-      createAcc(true),
-    ];
+    // 3. Merged Extruded Real Buildings using 8-Style Authentic HK PBR Facade Atlas
+    //    (1 draw call per chunk! District & height-aware style + unique per-building seed/windows + 3D AC units)
+    const wallAcc = createAcc(true, true);
     const roofAcc = createAcc();
 
-    const glassTints: Array<[number, number, number]> = [
-      [0.74, 0.84, 0.96],
-      [0.64, 0.78, 0.86],
-      [0.86, 0.88, 0.90],
-      [0.82, 0.78, 0.72],
-      [0.68, 0.74, 0.82],
+    const towerTints: Array<[number, number, number]> = [
+      [0.86, 0.92, 0.98], // cool steel curtain wall
+      [0.78, 0.88, 0.94], // harbour slate blue glass
+      [0.95, 0.93, 0.89], // warm champagne granite
+      [0.88, 0.89, 0.91], // brushed silver alucobond
+      [0.82, 0.86, 0.84], // deep emerald-teal glass
+      [0.90, 0.85, 0.79], // bronze stone commercial
     ];
     const urbanTints: Array<[number, number, number]> =
       this.theme === 'macau'
         ? [
-            [0.98, 0.91, 0.74],
-            [0.84, 0.92, 0.85],
-            [0.95, 0.82, 0.76],
+            [0.98, 0.91, 0.76],
+            [0.86, 0.92, 0.85],
+            [0.95, 0.84, 0.78],
             [0.92, 0.90, 0.86],
           ]
         : [
-            [0.90, 0.88, 0.82],
-            [0.78, 0.84, 0.80],
-            [0.86, 0.80, 0.74],
-            [0.82, 0.84, 0.88],
-            [0.92, 0.90, 0.84],
+            [0.92, 0.90, 0.86], // warm off-white ceramic tile
+            [0.85, 0.84, 0.80], // weathered HK limestone concrete
+            [0.88, 0.82, 0.76], // muted dusty terracotta plaster
+            [0.82, 0.86, 0.84], // muted pale sage estate tile
+            [0.84, 0.86, 0.90], // cool urban grey concrete
+            [0.94, 0.90, 0.82], // cream sandstone mosaic
           ];
 
     const colliderIds: string[] = [];
     let neonSignBudget = isDenseNeonDistrict ? 42 : 14;
+    let acUnitBudget = isDenseNeonDistrict ? 68 : 28;
 
     for (let bi = 0; bi < data.buildings.length; bi++) {
       const b = data.buildings[bi];
       const pts = b.pts;
       if (pts.length < 3) continue;
 
+      const bcx = (b.minX + b.maxX) * 0.5;
+      const bcz = (b.minZ + b.maxZ) * 0.5;
+
       if (this.exclusionRects.length > 0) {
-        const bcx = (b.minX + b.maxX) * 0.5;
-        const bcz = (b.minZ + b.maxZ) * 0.5;
         let replacedByHero = false;
         for (let ei = 0; ei < this.exclusionRects.length; ei++) {
           const ex = this.exclusionRects[ei];
@@ -2061,13 +2223,18 @@ varying vec2 vShopUv;`
       if (Math.abs(area2) < 12) continue;
 
       const ring = area2 > 0 ? pts : [...pts].reverse();
-      const styleIdx = b.style & 3;
-      const acc = wallAccs[styleIdx];
       const h = b.height;
+      const styleIdx = pickHKBuildingStyle(bcx, bcz, h, bi, b.style, this.theme);
 
-      const palette = styleIdx === 0 ? glassTints : urbanTints;
-      const tint = palette[(bi * 7 + Math.abs(data.cx * 13 + data.cz * 17)) % palette.length];
-      const baseTint: [number, number, number] = [tint[0] * 0.58, tint[1] * 0.58, tint[2] * 0.62];
+      // Deterministic per-building seed (0..1) + U offset so no two neighbours align identically
+      const rawHash = Math.abs((bi * 73856093 ^ Math.round(bcx * 7) * 19349663 ^ Math.round(bcz * 7) * 83492791) | 0);
+      const bldgSeed = ((rawHash % 997) + 0.5) / 997;
+      const uPhase = ((rawHash >> 5) % 100) / 100;
+
+      const palette = styleIdx <= 2 ? towerTints : urbanTints;
+      const tint = palette[rawHash % palette.length];
+      // Subtle ambient occlusion gradient toward street level
+      const baseTint: [number, number, number] = [tint[0] * 0.72, tint[1] * 0.72, tint[2] * 0.76];
 
       for (let i = 0; i < ring.length; i++) {
         const [x0, z0] = ring[i];
@@ -2080,21 +2247,28 @@ varying vec2 vShopUv;`
         const nx = dz / edgeLen;
         const nz = -dx / edgeLen;
 
-        const base = acc.pos.length / 3;
-        // Exact world-space UV tiling (12m per tile width & height = 3m/floor) — eliminates stretched or squished side walls!
-        const uRepeat = edgeLen / 12.0;
-        const vRepeat = h / 12.0;
+        const base = wallAcc.pos.length / 3;
+        // Exact world-space UV tiling: 16m per tile = 5 authentic 3.2m HK floors per tile!
+        const uRepeat = edgeLen / 16.0;
+        const vRepeat = h / 16.0;
 
-        acc.pos.push(x0, 0, z0, x1, 0, z1, x1, h, z1, x0, h, z0);
-        acc.norm.push(nx, 0, nz, nx, 0, nz, nx, 0, nz, nx, 0, nz);
-        acc.uv.push(0, 0, uRepeat, 0, uRepeat, vRepeat, 0, vRepeat);
-        acc.col!.push(
+        wallAcc.pos.push(x0, 0, z0, x1, 0, z1, x1, h, z1, x0, h, z0);
+        wallAcc.norm.push(nx, 0, nz, nx, 0, nz, nx, 0, nz, nx, 0, nz);
+        wallAcc.uv.push(0, 0, uRepeat, 0, uRepeat, vRepeat, 0, vRepeat);
+        wallAcc.col!.push(
           baseTint[0], baseTint[1], baseTint[2],
           baseTint[0], baseTint[1], baseTint[2],
           tint[0], tint[1], tint[2],
           tint[0], tint[1], tint[2]
         );
-        acc.idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
+        wallAcc.style!.push(styleIdx, styleIdx, styleIdx, styleIdx);
+        wallAcc.meta!.push(
+          bldgSeed, h, uPhase,
+          bldgSeed, h, uPhase,
+          bldgSeed, h, uPhase,
+          bldgSeed, h, uPhase
+        );
+        wallAcc.idx.push(base, base + 2, base + 1, base, base + 3, base + 2);
 
         // Ground-floor shopfront canopy / arcade awning (騎樓/簷篷) on dense urban streets
         if (isDenseNeonDistrict && h >= 9 && edgeLen >= 6 && (bi + i) % 3 === 0) {
@@ -2116,6 +2290,20 @@ varying vec2 vShopUv;`
             roofAcc.norm.push(0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1, 0);
             roofAcc.uv.push(0, 0, 1, 0, 1, 1, 0, 1);
             roofAcc.idx.push(awB, awB + 2, awB + 1, awB, awB + 3, awB + 2);
+          }
+        }
+
+        // Instanced 3D exterior split-AC condenser units (冷氣機室外機) on HK mid/low-rise facades
+        if (acUnitBudget > 0 && styleIdx >= 3 && styleIdx <= 6 && h >= 11 && edgeLen >= 8 && (bi + i) % 3 === 0) {
+          const wallYaw = Math.atan2(nx, nz);
+          const floorsToTag = Math.min(3, Math.floor((h - 6) / 3.2));
+          for (let fi = 0; fi < floorsToTag && acUnitBudget > 0; fi++) {
+            const frac = 0.25 + ((bi + i + fi * 2) % 3) * 0.24;
+            const ax = x0 + dx * frac + nx * 0.22;
+            const az = z0 + dz * frac + nz * 0.22;
+            const ay = 5.6 + fi * 3.2;
+            pushInstMatrix(props.acUnits, ax, ay, az, 0.82, 0.56, 0.36, wallYaw);
+            acUnitBudget--;
           }
         }
 
@@ -2170,7 +2358,7 @@ varying vec2 vShopUv;`
           const pw = Math.min(7.5, w * 0.36);
           const pd = Math.min(6.5, d * 0.36);
           const ph = 2.4 + (bi % 3) * 0.7;
-          pushInstMatrix(props.rooftopBlocks, (b.minX + b.maxX) * 0.5, h + ph * 0.5, (b.minZ + b.maxZ) * 0.5, pw, ph, pd, 0);
+          pushInstMatrix(props.rooftopBlocks, bcx, h + ph * 0.5, bcz, pw, ph, pd, 0);
         }
       }
 
@@ -2193,16 +2381,14 @@ varying vec2 vShopUv;`
     }
 
     const buildingMeshes: THREE.Mesh[] = [];
-    for (let s = 0; s < 4; s++) {
-      const geo = accToGeometry(wallAccs[s]);
-      if (geo) {
-        const mesh = new THREE.Mesh(geo, this.buildingMats[s]);
-        mesh.castShadow = false;
-        mesh.receiveShadow = true;
-        mesh.visible = !this.suppressBuildingMeshes;
-        group.add(mesh);
-        buildingMeshes.push(mesh);
-      }
+    const wallGeo = accToGeometry(wallAcc);
+    if (wallGeo) {
+      const mesh = new THREE.Mesh(wallGeo, this.buildingAtlasMat);
+      mesh.castShadow = false;
+      mesh.receiveShadow = true;
+      mesh.visible = !this.suppressBuildingMeshes;
+      group.add(mesh);
+      buildingMeshes.push(mesh);
     }
 
     const roofGeo = accToGeometry(roofAcc);
@@ -2250,6 +2436,7 @@ varying vec2 vShopUv;`
     clearInst(this.trafficLampInst);
     clearInst(this.coneBarrierInst);
     clearInst(this.rooftopInst);
+    clearInst(this.acUnitInst);
     clearInst(this.propShadowInst);
 
     this.lampPoleInst = null;
@@ -2264,6 +2451,7 @@ varying vec2 vShopUv;`
     this.trafficLampInst = null;
     this.coneBarrierInst = null;
     this.rooftopInst = null;
+    this.acUnitInst = null;
     this.propShadowInst = null;
 
     if (this.disposed || this.loaded.size === 0) return;
@@ -2280,6 +2468,7 @@ varying vec2 vShopUv;`
     const trafficLamps: Array<{ matrix: THREE.Matrix4; color: [number, number, number] }> = [];
     const coneBarriers: THREE.Matrix4[] = [];
     const rooftopBlocks: THREE.Matrix4[] = [];
+    const acUnits: THREE.Matrix4[] = [];
     const propShadows: THREE.Matrix4[] = [];
 
     for (const ch of this.loaded.values()) {
@@ -2295,6 +2484,7 @@ varying vec2 vShopUv;`
       trafficLamps.push(...ch.props.trafficLamps);
       coneBarriers.push(...ch.props.coneBarriers);
       rooftopBlocks.push(...ch.props.rooftopBlocks);
+      acUnits.push(...ch.props.acUnits);
       propShadows.push(...ch.props.propShadows);
     }
 
@@ -2321,6 +2511,8 @@ varying vec2 vShopUv;`
     this.coneBarrierInst = buildSimple(coneBarriers, this.sharedConeGeo, this.coneBarrierMat);
     this.rooftopInst = buildSimple(rooftopBlocks, this.sharedUnitBox, this.roofMat);
     if (this.rooftopInst) this.rooftopInst.visible = !this.suppressBuildingMeshes;
+    this.acUnitInst = buildSimple(acUnits, this.sharedUnitBox, this.acUnitMat);
+    if (this.acUnitInst) this.acUnitInst.visible = !this.suppressBuildingMeshes;
     this.propShadowInst = buildSimple(propShadows, this.sharedShadowGeo, this.propShadowMat);
 
     if (treeCrowns.length > 0) {
@@ -2502,7 +2694,8 @@ varying vec2 vShopUv;`
     this.sharedTrunkGeo.dispose();
     this.sharedCrownGeo.dispose();
     this.sharedShadowGeo.dispose();
-    for (const m of this.buildingMats) m.dispose();
+    this.buildingAtlasMat.dispose();
+    this.acUnitMat.dispose();
     for (const t of this.ownedTextures) t.dispose();
     this.ownedTextures = [];
     this.roofMat.dispose();

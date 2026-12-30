@@ -204,6 +204,7 @@ export class HKMacauRegion implements IRegionDefinition {
   applyEnvironmentTuning(roadRoughness: number, wetReflect: number, nightFactor: number): void {
     this.hkStreamer?.applyEnvironmentTuning(roadRoughness, wetReflect, nightFactor);
     this.macauStreamer?.applyEnvironmentTuning(roadRoughness, wetReflect, nightFactor);
+    this.landsdLandmarks?.setNightFactor(nightFactor);
     this.skylineNightFactor = nightFactor;
     const boost = 0.25 + nightFactor * 1.15;
     for (const item of this.skylineGlowMats) {
@@ -275,12 +276,12 @@ export class HKMacauRegion implements IRegionDefinition {
       };
     }
 
-    // 1. Preload surrounding chunks AND priority 150m LandsD GLBs concurrently
-    const glbBudgetMs = Math.min(3200, Math.floor(timeoutMs * 0.6));
+    // 1. Preload surrounding chunks AND priority 220m real LandsD photo-textured GLBs concurrently
+    const glbBudgetMs = Math.min(3400, Math.floor(timeoutMs * 0.62));
     const [gridRes, glbRes] = await Promise.all([
       streamer.preloadArea(playerX, playerZ, onProgress, timeoutMs),
       !inMacauArea && this.landsdLandmarks
-        ? this.landsdLandmarks.preloadNear(playerX, playerZ, 150, glbBudgetMs)
+        ? this.landsdLandmarks.preloadNear(playerX, playerZ, 220, glbBudgetMs)
         : Promise.resolve({ loaded: 0, queued: 0, pendingIds: [] as string[], timedOut: false }),
     ]);
 
@@ -308,7 +309,8 @@ export class HKMacauRegion implements IRegionDefinition {
   setStreamQualityRadius(radius: number, quality?: QualityPreset): void {
     this.hkStreamer?.setStreamRadius(radius);
     this.macauStreamer?.setStreamRadius(radius);
-    const landsdCap = quality === 'low' ? 0 : quality === 'medium' ? 4 : 6;
+    // Load rich real HKSAR LandsD photo-textured buildings across all presets (16 high / 12 medium / 6 low)
+    const landsdCap = quality === 'low' ? 6 : quality === 'medium' ? 12 : 16;
     this.landsdLandmarks?.setQualityCap(landsdCap);
     if (quality) {
       this.hkStreamer?.setQualityPreset(quality);

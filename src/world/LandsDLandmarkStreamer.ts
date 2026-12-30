@@ -67,7 +67,8 @@ export class LandsDLandmarkStreamer {
   private lastCheckX = Number.NaN;
   private lastCheckZ = Number.NaN;
   private maxRadius = 760;
-  private maxConcurrentLoaded = 6;
+  private maxConcurrentLoaded = 14;
+  private nightFactorUniform = { value: 0.85 };
   private onLoadedBoxesChanged?: (boxes: FootprintRect[]) => void;
 
   constructor(
@@ -82,6 +83,10 @@ export class LandsDLandmarkStreamer {
     this.root = new THREE.Group();
     this.root.name = 'LandsDPhotoTextured3DRoot';
     this.parentGroup.add(this.root);
+  }
+
+  setNightFactor(nightFactor: number): void {
+    this.nightFactorUniform.value = Math.max(0, Math.min(1, nightFactor));
   }
 
   /**
@@ -117,7 +122,8 @@ export class LandsDLandmarkStreamer {
         if (!resp.ok) return;
         const data = (await resp.json()) as LandsDManifest;
         if (this.disposed) return;
-        this.entries = (data.landmarks ?? []).filter((e) => e.height >= 18);
+        // Include street-level heritage/podium real photo-textured Hong Kong buildings down to 8m tall!
+        this.entries = (data.landmarks ?? []).filter((e) => e.height >= 8);
         this.lastCheckX = Number.NaN;
         this.lastCheckZ = Number.NaN;
         // Strictly DO NOT emit exclusion rects here — local fallback buildings stay intact until each GLB loads!
@@ -153,14 +159,14 @@ export class LandsDLandmarkStreamer {
   }
 
   /**
-   * Preloads priority GLB landmarks within `radius` meters of spawn (e.g. 150m) during the
+   * Preloads priority GLB landmarks within `radius` meters of spawn (e.g. 220m) during the
    * Loading Screen gate. If any fail or time out, local procedural buildings remain visible with zero holes.
    */
   async preloadNear(
     playerX: number,
     playerZ: number,
-    radius = 150,
-    timeoutMs = 3000
+    radius = 220,
+    timeoutMs = 3400
   ): Promise<LandsDPreloadResult> {
     const deadline = Date.now() + timeoutMs;
     await Promise.race([
@@ -183,7 +189,9 @@ export class LandsDLandmarkStreamer {
       }
     }
     nearby.sort((a, b) => a.dist - b.dist);
-    const priorityList = nearby.slice(0, this.maxConcurrentLoaded);
+    // Block loading screen on the closest 8 real photo-textured landmarks; stream remaining slots smoothly after
+    const priorityCap = Math.min(8, this.maxConcurrentLoaded);
+    const priorityList = nearby.slice(0, priorityCap);
 
     this.queuedIds.clear();
     const tasks: Promise<void>[] = [];
@@ -200,6 +208,15 @@ export class LandsDLandmarkStreamer {
         Promise.allSettled(tasks),
         new Promise<void>((resolve) => setTimeout(resolve, remaining)),
       ]);
+    }
+
+    // Kick off remaining real photo-textured GLBs around spawn asynchronously without blocking entrance
+    const extraList = nearby.slice(priorityCap, this.maxConcurrentLoaded);
+    for (const { entry } of extraList) {
+      this.queuedIds.add(entry.id);
+      if (!this.loaded.has(entry.id) && !this.inflight.has(entry.id)) {
+        void this.loadLandmark(entry);
+      }
     }
 
     const pendingIds = priorityList
@@ -267,6 +284,61 @@ export class LandsDLandmarkStreamer {
     }
   }
 
+  private injectPhotoNightShader(mat: THREE.MeshStandardMaterial): void {
+    const nightU = this.nightFactorUniform;
+    mat.customProgramCacheKey = () => 'landsd-real-hk-photo-night-v1';
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uLandsDNight = nightU;
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+varying vec3 vLdWorldPos;
+varying vec3 vLdWorldNormal;`
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+vLdWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;
+vLdWorldNormal = normalize(mat3(modelMatrix) * objectNormal);`
+        );
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform float uLandsDNight;
+varying vec3 vLdWorldPos;
+varying vec3 vLdWorldNormal;
+float ldHash21(vec2 p) {
+  p = fract(p * vec2(127.1, 311.7));
+  p += dot(p, p + 34.5);
+  return fract(p.x * p.y);
+}`
+        )
+        .replace(
+          '#include <dithering_fragment>',
+          `if (uLandsDNight > 0.02) {
+  // Keep vertical real HKSAR photo facades crisp at night while illuminating natural window bands
+  float isWall = 1.0 - smoothstep(0.45, 0.72, abs(vLdWorldNormal.y));
+  float wy = max(0.0, vLdWorldPos.y);
+  float fIdx = floor(wy / 3.4);
+  float fFrac = fract(wy / 3.4);
+  float cCoord = (vLdWorldPos.x * abs(vLdWorldNormal.z) + vLdWorldPos.z * abs(vLdWorldNormal.x)) * 0.48;
+  float cIdx = floor(cCoord);
+  float cFrac = fract(cCoord);
+  float winMask = step(0.24, fFrac) * step(fFrac, 0.76) * step(0.16, cFrac) * step(cFrac, 0.84);
+  float rnd = ldHash21(vec2(cIdx, fIdx));
+  float lit = step(0.50, rnd) * step(4.5, wy);
+  vec3 winCol = rnd > 0.84 ? vec3(0.76, 0.88, 1.0) : vec3(1.0, 0.86, 0.62);
+  // Subtle lobby glow near street entrance
+  float lobby = (1.0 - smoothstep(3.5, 5.5, wy)) * 0.16;
+  gl_FragColor.rgb += (winCol * winMask * lit * 0.46 + vec3(0.95, 0.82, 0.64) * lobby) * isWall * uLandsDNight;
+}
+#include <dithering_fragment>`
+        );
+    };
+  }
+
   private loadLandmark(entry: LandsDLandmarkEntry): Promise<void> {
     const existing = this.inflightPromises.get(entry.id);
     if (existing) return existing;
@@ -298,7 +370,7 @@ export class LandsDLandmarkStreamer {
           grp.position.set(entry.x, 0, entry.z);
           grp.visible = true;
 
-          // Tune aerial photo-textured materials so real Hong Kong facades read clearly at dusk & night
+          // Preserve real HKSAR LandsD facade photos cleanly with architectural night window glow
           grp.traverse((obj) => {
             if (obj instanceof THREE.Mesh) {
               obj.castShadow = false;
@@ -306,15 +378,17 @@ export class LandsDLandmarkStreamer {
               const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
               for (const m of mats) {
                 if (m instanceof THREE.MeshStandardMaterial) {
-                  m.metalness = 0.08;
-                  m.roughness = 0.78;
-                  m.envMapIntensity = 0.6;
+                  m.metalness = 0.12;
+                  m.roughness = 0.72;
+                  m.envMapIntensity = 0.58;
                   if (m.map) {
                     m.map.colorSpace = THREE.SRGBColorSpace;
-                    m.emissive = new THREE.Color('#202834');
+                    m.map.anisotropy = 8;
+                    m.emissive = new THREE.Color('#283342');
                     m.emissiveMap = m.map;
-                    m.emissiveIntensity = 0.36;
+                    m.emissiveIntensity = 0.42;
                   }
+                  this.injectPhotoNightShader(m);
                 }
               }
             }
@@ -326,7 +400,7 @@ export class LandsDLandmarkStreamer {
           const bw = entry.maxX - entry.minX;
           const bd = entry.maxZ - entry.minZ;
           // Use a tight inner core collider so L-shaped/diagonal HK towers never block adjacent streets!
-          if (entry.height >= 24 && bw >= 8 && bd >= 8 && bw <= 95 && bd <= 95) {
+          if (entry.height >= 12 && bw >= 8 && bd >= 8 && bw <= 95 && bd <= 95) {
             const padX = Math.max(2.2, bw * 0.22);
             const padZ = Math.max(2.2, bd * 0.22);
             this.collisions.addBox({
