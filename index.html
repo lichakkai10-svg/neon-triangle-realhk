@@ -28,36 +28,212 @@
   <body>
     <canvas id="game-canvas" aria-label="霓虹三角 3D 畫面"></canvas>
 
-    <!-- Ability / Focus Screen Vignettes -->
+    <!-- Fullscreen Neon Triangle Loading Screen (visible until city buildings & roads finish loading) -->
+    <section id="loading-screen" class="loading-screen" role="status" aria-live="polite" aria-label="載入中">
+      <div class="loading-rain" aria-hidden="true"></div>
+      <div class="loading-skyline" aria-hidden="true">
+        <svg viewBox="0 0 1200 320" preserveAspectRatio="xMidYMax slice">
+          <defs>
+            <linearGradient id="skyTowerGrad" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0%" stop-color="#192844" />
+              <stop offset="100%" stop-color="#070b14" />
+            </linearGradient>
+          </defs>
+          <!-- Victoria Harbour silhouette: BOC, Two IFC, Central towers, ICC -->
+          <rect x="70" y="130" width="52" height="190" fill="url(#skyTowerGrad)" />
+          <rect x="135" y="155" width="44" height="165" fill="url(#skyTowerGrad)" />
+          <polygon points="210,320 210,112 248,74 286,112 286,320" fill="url(#skyTowerGrad)" />
+          <path d="M210 140 L286 205 M286 140 L210 205 M210 205 L286 270 M286 205 L210 270" stroke="#3be8ff" stroke-opacity="0.48" stroke-width="2" />
+          <line x1="238" y1="78" x2="238" y2="34" stroke="#78e8ff" stroke-opacity="0.65" stroke-width="2" />
+          <line x1="258" y1="78" x2="258" y2="34" stroke="#78e8ff" stroke-opacity="0.65" stroke-width="2" />
+          <rect x="315" y="145" width="60" height="175" fill="url(#skyTowerGrad)" />
+          <rect x="405" y="168" width="54" height="152" fill="url(#skyTowerGrad)" />
+          <rect x="740" y="142" width="56" height="178" fill="url(#skyTowerGrad)" />
+          <path d="M825 320 L825 56 L840 36 L868 36 L883 56 L883 320 Z" fill="url(#skyTowerGrad)" stroke="#5ae4ff" stroke-opacity="0.28" stroke-width="1.5" />
+          <rect x="910" y="128" width="52" height="192" fill="url(#skyTowerGrad)" />
+          <path d="M982 320 L982 42 L1002 28 L1034 28 L1054 42 L1054 320 Z" fill="url(#skyTowerGrad)" stroke="#ff48b8" stroke-opacity="0.34" stroke-width="1.5" />
+          <rect x="1082" y="106" width="58" height="214" fill="url(#skyTowerGrad)" />
+        </svg>
+      </div>
+
+      <!-- Flanking Vertical Hong Kong Neon Signs -->
+      <div class="loading-signs-left" aria-hidden="true">
+        <div class="neon-sign-tag sign-pink">
+          <span class="sign-zh">香港</span>
+          <span class="sign-en">HONG KONG</span>
+        </div>
+        <div class="neon-sign-tag sign-gold">
+          <span class="sign-zh-h">重慶大廈</span>
+          <span class="sign-en">CHUNGKING MANSIONS</span>
+        </div>
+        <div class="neon-sign-tag sign-magenta">
+          <span class="sign-zh">夜總會</span>
+          <span class="sign-en">CLUB</span>
+        </div>
+      </div>
+
+      <div class="loading-signs-right" aria-hidden="true">
+        <div class="neon-sign-tag sign-cyan">
+          <span class="sign-zh">維港夜色</span>
+          <span class="sign-en">VICTORIA HARBOUR</span>
+        </div>
+        <div class="neon-sign-tag sign-pink">
+          <span class="sign-zh">旺角</span>
+          <span class="sign-en">MONG KOK</span>
+        </div>
+      </div>
+
+      <div class="loading-inner">
+        <div id="loading-welcome" class="loading-welcome">--- WELCOME TO HONG KONG ---</div>
+
+        <div class="loading-emblem">
+          <svg class="loading-triangle-svg" viewBox="0 0 360 312" aria-hidden="true">
+            <defs>
+              <linearGradient id="ntEdgeGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+                <stop offset="0%" stop-color="#ff38c4" />
+                <stop offset="52%" stop-color="#22e8ff" />
+                <stop offset="100%" stop-color="#ffbf42" />
+              </linearGradient>
+              <filter id="ntNeonGlow" x="-25%" y="-25%" width="150%" height="150%">
+                <feGaussianBlur stdDeviation="5.5" result="blur" />
+                <feMerge>
+                  <feMergeNode in="blur" />
+                  <feMergeNode in="SourceGraphic" />
+                </feMerge>
+              </filter>
+            </defs>
+            <polygon points="180,18 338,292 22,292" fill="rgba(10,14,26,0.68)" />
+            <!-- Subtle wireframe grid inside triangle -->
+            <g stroke="#5cdbff" stroke-opacity="0.16" stroke-width="1">
+              <line x1="180" y1="18" x2="180" y2="292" />
+              <line x1="140" y1="88" x2="220" y2="88" />
+              <line x1="101" y1="156" x2="259" y2="156" />
+              <line x1="62" y1="224" x2="298" y2="224" />
+              <line x1="180" y1="18" x2="101" y2="292" />
+              <line x1="180" y1="18" x2="259" y2="292" />
+            </g>
+            <polygon
+              points="180,18 338,292 22,292"
+              fill="none"
+              stroke="url(#ntEdgeGrad)"
+              stroke-width="4.5"
+              stroke-linejoin="round"
+              filter="url(#ntNeonGlow)"
+            />
+          </svg>
+          <div class="loading-brand-copy">
+            <div class="loading-brand-zh">霓虹三角</div>
+            <div class="loading-brand-en">NEON TRIANGLE</div>
+          </div>
+          <div class="loading-reflection" aria-hidden="true"></div>
+        </div>
+
+        <div class="loading-progress-wrap">
+          <div id="loading-status" class="loading-status">正在載入香港實景建築與街道…</div>
+          <div class="loading-bar-row">
+            <div class="loading-bar-track">
+              <div id="loading-bar-fill" class="loading-bar-fill" style="width: 12%"></div>
+            </div>
+            <span id="loading-pct" class="loading-pct">12%</span>
+          </div>
+          <div id="loading-tip" class="loading-tip">
+            TIP：探索港・澳・台三地實景街區，按 F 上落車・R 切換香港電台・1/2/3 即時切換主角。
+          </div>
+        </div>
+      </div>
+
+      <div class="loading-footer">
+        <span>OPEN-WORLD · NEON TRIANGLE</span>
+        <span>HONG KONG · MACAU · TAIWAN</span>
+      </div>
+    </section>
+
+    <!-- Ability / Focus Screen Vignettes & Camera Shutter Flash -->
     <div id="fx-vignette" class="fx-vignette hidden"></div>
+    <div id="shutter-flash" class="shutter-flash hidden"></div>
     <div id="crosshair" class="crosshair hidden"></div>
 
-    <!-- Cinematic 3D Main Menu Overlay -->
+    <!-- Mobile Portrait Landscape Prompt (dismissible for iOS Safari compatibility) -->
+    <div id="rotate-prompt" class="rotate-prompt hidden" role="dialog" aria-label="建議橫向遊玩">
+      <div class="rotate-card">
+        <div class="rotate-icon" aria-hidden="true">📱↻</div>
+        <h2 class="rotate-title">建議請打橫手機遊玩</h2>
+        <p class="rotate-desc">橫向模式視野更闊，維港霓虹夜景同雙手虛擬搖桿操控都會順手好多。</p>
+        <div class="rotate-actions">
+          <button id="btn-lock-landscape" class="btn-primary">嘗試鎖定橫向全螢幕</button>
+          <button id="btn-dismiss-rotate" class="btn-secondary">繼續直向遊玩</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Cinematic 3D Main Menu / Landing Showcase Overlay -->
     <section id="main-menu" class="main-menu" aria-label="主選單">
       <div class="menu-card">
-        <p class="menu-eyebrow">實機畫面 · 開發中版本 · 香港・澳門・台灣</p>
+        <p class="menu-eyebrow">霓虹雨夜實機畫面 · 開發中預覽版 · 香港・澳門・台灣</p>
         <h1 class="menu-title">霓虹三角</h1>
-        <p class="menu-sub">NEON TRIANGLE — 行出去，條街就係你嘅</p>
+        <p class="menu-sub">NEON TRIANGLE — 落雨嘅維港夜晚，條街就係你嘅</p>
+
+        <div class="menu-features" aria-label="核心賣點">
+          <span class="feat-pill feat-neon">霓虹微雨夜景</span>
+          <span class="feat-pill">三地開放：港・澳・台</span>
+          <span class="feat-pill">三主角即時切換</span>
+          <span class="feat-pill">港靠左／台靠右行駛</span>
+        </div>
+
+        <div class="menu-quick-controls">
+          <div class="quick-group">
+            <span class="quick-label">氣氛</span>
+            <button data-menu-weather="rain_night" class="pill-btn active">微雨夜景</button>
+            <button data-menu-weather="clear" class="pill-btn">晴朗日間</button>
+            <button data-menu-weather="typhoon_t8" class="pill-btn">八號風球</button>
+          </div>
+          <div class="quick-group">
+            <span class="quick-label">畫質</span>
+            <button data-menu-quality="low" class="pill-btn">低（省電）</button>
+            <button data-menu-quality="medium" class="pill-btn">中（手機）</button>
+            <button data-menu-quality="high" class="pill-btn">高（HDR）</button>
+          </div>
+        </div>
+
         <div class="menu-actions">
-          <button id="btn-menu-freeroam" class="btn-primary">自由模式開玩（中環起步）</button>
+          <button id="btn-menu-freeroam" class="btn-primary">自由模式開玩（中環微雨夜景起步）</button>
           <button id="btn-menu-prologue" class="btn-accent">直接開序章：葵涌第 8 泊位血色交收</button>
           <button id="btn-menu-continue" class="btn-secondary hidden">繼續上次存檔</button>
         </div>
+
+        <div class="menu-footer-row">
+          <button id="btn-menu-changelog" class="link-btn">📋 開發進度與更新日誌</button>
+          <a
+            href="https://github.com/lichakkai10-svg/neon-triangle-realhk"
+            target="_blank"
+            rel="noopener noreferrer"
+            class="link-btn"
+            >GitHub 專案頁 ↗</a
+          >
+        </div>
+
         <div class="menu-hints">
           <span>WASD 移動／駕車</span>
           <span>F 上落／搶車</span>
-          <span>E 互動／入室內</span>
-          <span>Q 主角特技</span>
-          <span>1/2/3 或點雷達切主角</span>
-          <span>M 口罩・G 干擾器・R 電台・ESC 設定</span>
+          <span>E 互動／打卡</span>
+          <span>J 街頭任務板</span>
+          <span>1/2/3 切主角</span>
+          <span>R 電台・Q 特技・ESC 設定</span>
         </div>
       </div>
     </section>
 
     <!-- Active Gameplay Locked Minimal HUD -->
     <div id="hud-layer" class="hud-layer hidden">
-      <!-- Top Left: Active Mission Objective & Toast -->
+      <!-- Top Left: First-Time Onboarding Guide, Active Mission Objective & Toast -->
       <div class="hud-top-left">
+        <div id="tutorial-card" class="tutorial-card hidden" aria-live="polite">
+          <div class="tutorial-head">
+            <span id="tutorial-badge" class="tutorial-badge">新手導引 1/4</span>
+            <button id="btn-tutorial-skip" class="tutorial-skip">跳過教學</button>
+          </div>
+          <div id="tutorial-text" class="tutorial-text"></div>
+        </div>
         <div id="mission-box" class="mission-box hidden">
           <div class="mission-header">
             <span id="mission-code" class="mission-code"></span>
@@ -69,7 +245,7 @@
         <div id="toast-bar" class="toast-bar hidden"></div>
       </div>
 
-      <!-- Top Right: Wanted Tier, Currencies, Bilingual District, Weather, Settings -->
+      <!-- Top Right: Wanted Tier, Quick Jobs/Settings, Currencies, Bilingual District, Weather -->
       <div class="hud-top-right">
         <div class="status-row">
           <div id="wanted-badge" class="wanted-badge hidden">
@@ -77,6 +253,7 @@
             <span id="wanted-stars" class="wanted-stars"></span>
             <span id="wanted-heat" class="wanted-heat"></span>
           </div>
+          <button id="btn-jobs" class="pill-hud-btn" title="街頭委託・打卡進度・三地過境 (J)">任務／打卡</button>
           <button id="btn-pause" class="icon-btn" title="設定 (ESC)" aria-label="設定">⚙</button>
         </div>
         <div id="alert-tags" class="alert-tags"></div>
@@ -92,8 +269,10 @@
         <div class="meta-strip">
           <span id="weather-label">微雨夜景</span>
           <span id="clock-label">21:30</span>
+          <span id="fps-label">60 FPS</span>
           <span id="dc-label" class="dc-label">DC 0</span>
         </div>
+        <div id="diag-label" class="diag-strip">LocalBldg: ON | 3DTiles: 0/0 | GLB: 0/0 | LoadWait: 0ms</div>
       </div>
 
       <!-- Bottom Left: Rotating Radar + Protagonist Quick Switch + HP/Ability Bars -->
@@ -119,19 +298,9 @@
         </div>
       </div>
 
-      <!-- Center Bottom: Contextual Yellow Prompt -->
-      <div id="interact-prompt" class="interact-prompt hidden"></div>
-
-      <!-- Bottom Right: Speedometer / Fuel / NOS / Weapon / Radio Ticker -->
-      <div class="hud-bottom-right">
-        <div id="phone-call-card" class="phone-call-card hidden">
-          <div id="call-caller" class="call-caller"></div>
-          <div id="call-body" class="call-body"></div>
-          <div class="call-btns">
-            <button id="btn-call-accept" class="btn-mini-ok">接聽 (Y)</button>
-            <button id="btn-call-reject" class="btn-mini-no">掛斷 (N)</button>
-          </div>
-        </div>
+      <!-- Center Bottom: Contextual Yellow Prompt + Speedometer / Fuel / NOS Readout -->
+      <div class="hud-bottom-center">
+        <div id="interact-prompt" class="interact-prompt hidden"></div>
         <div id="vehicle-panel" class="vehicle-panel hidden">
           <div class="speed-row">
             <span id="speed-num" class="speed-num">0</span>
@@ -144,29 +313,44 @@
             <span id="stealth-tag" class="hidden">熄燈匿蹤</span>
           </div>
         </div>
+      </div>
+
+      <!-- Bottom Right: Weapon / Radio Ticker / Phone Call -->
+      <div class="hud-bottom-right">
+        <div id="phone-call-card" class="phone-call-card hidden">
+          <div id="call-caller" class="call-caller"></div>
+          <div id="call-body" class="call-body"></div>
+          <div class="call-btns">
+            <button id="btn-call-accept" class="btn-mini-ok">接聽 (Y)</button>
+            <button id="btn-call-reject" class="btn-mini-no">掛斷 (N)</button>
+          </div>
+        </div>
         <div id="weapon-panel" class="weapon-panel">
           <span id="weapon-name">消音 HK USP</span>
           <span id="weapon-ammo">60</span>
         </div>
-        <div id="radio-ticker" class="radio-ticker">FM・海港一台（粵語）</div>
+        <button id="radio-ticker" class="radio-ticker" title="點擊或按 R 切換電台">FM・海港一台（粵語）</button>
       </div>
 
-      <!-- Locked Minimal Touch Controls (iPhone 16 Pro Max / iPad) -->
+      <!-- Enhanced Mobile Touch Controls (iPhone / iPad friendly) -->
       <div id="touch-layer" class="touch-layer hidden">
-        <div id="touch-joystick" class="touch-joystick">
+        <div id="touch-joystick" class="touch-joystick" aria-label="移動搖桿">
+          <div class="touch-ring-arrows" aria-hidden="true"></div>
           <div id="touch-knob" class="touch-knob"></div>
         </div>
         <div class="touch-actions-right">
-          <button id="tbtn-aim" class="tbtn tbtn-sm">瞄準</button>
-          <button id="tbtn-enter" class="tbtn tbtn-sm">上落車</button>
-          <button id="tbtn-interact" class="tbtn tbtn-sm">互動</button>
+          <button id="tbtn-radio" class="tbtn tbtn-xs">電台</button>
+          <button id="tbtn-aim" class="tbtn tbtn-xs">瞄準</button>
+          <button id="tbtn-enter" class="tbtn tbtn-sm tbtn-enter">上落車</button>
+          <button id="tbtn-interact" class="tbtn tbtn-sm tbtn-interact">互動</button>
           <button id="tbtn-ability" class="tbtn tbtn-sm tbtn-ability">特技</button>
+          <button id="tbtn-nos" class="tbtn tbtn-sm tbtn-nos">衝刺</button>
           <button id="tbtn-fire" class="tbtn tbtn-lg">開火／手煞</button>
         </div>
       </div>
     </div>
 
-    <!-- Modal Layer (MTR Map / Interior / Heartbeat QTE / Settings / Casino / Airport) -->
+    <!-- Modal Layer (MTR Map / Interior / Heartbeat QTE / Settings / Jobs / Casino / Airport) -->
     <div id="modal-backdrop" class="modal-backdrop hidden">
       <div id="modal-content" class="modal-card"></div>
     </div>

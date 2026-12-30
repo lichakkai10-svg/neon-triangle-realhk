@@ -30,6 +30,24 @@ export interface CCTVNode {
   radius: number;
 }
 
+export interface RegionPreloadResult {
+  loadedChunks: number;
+  totalChunks: number;
+  pendingChunks: string[];
+  glbLoaded: number;
+  glbQueued: number;
+  pendingGlbs: string[];
+  timedOut: boolean;
+}
+
+export interface RegionVisualDiagnostics {
+  localBldgOn: boolean;
+  tilesNearFine: number;
+  tilesTotal: number;
+  glbLoaded: number;
+  glbQueued: number;
+}
+
 export interface IRegionDefinition {
   readonly id: RegionId;
   readonly nameZh: string;

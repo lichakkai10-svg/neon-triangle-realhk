@@ -6,7 +6,11 @@ import { RealHKGridStreamer, type StreamedLandmark, type StreamedRoad } from '..
 import { LandsDLandmarkStreamer } from '../../world/LandsDLandmarkStreamer';
 import { HK3DTilesStreamer, type HK3DTilesMode } from '../../world/HK3DTilesStreamer';
 import type { QualityPreset } from '../../core/types';
-import type { IRegionDefinition } from '../IRegionDefinition';
+import type {
+  IRegionDefinition,
+  RegionPreloadResult,
+  RegionVisualDiagnostics,
+} from '../IRegionDefinition';
 import {
   HK_MACAU_CCTV,
   HK_MACAU_DISTRICTS,
@@ -55,6 +59,9 @@ export class HKMacauRegion implements IRegionDefinition {
   private ferryMesh: THREE.Group | null = null;
   private tramProgress = 0;
   private ferryProgress = 0;
+  private skylineGlowMats: Array<{ mat: THREE.MeshBasicMaterial; baseColor: THREE.Color }> = [];
+  private centerCrownMat: THREE.MeshBasicMaterial | null = null;
+  private skylineNightFactor = 1.0;
 
   constructor(textures: PBRTextureFactory) {
     this.textures = textures;
@@ -75,23 +82,23 @@ export class HKMacauRegion implements IRegionDefinition {
     this.hkStreamer = new RealHKGridStreamer(sceneRoot, collisions, this.textures, './hk-grid', 'hk');
     void this.hkStreamer.init();
 
-    // 1b. Official HKSAR LandsD Local Photo-Textured 3D GLB Fallback (used when offline or 3D Tiles = off)
+    // 1b. Official HKSAR LandsD High-Detail Photo-Textured 3D GLB Landmarks (per-building replacement only after load)
     this.landsdLandmarks = new LandsDLandmarkStreamer(sceneRoot, collisions, (boxes) => {
       this.hkStreamer?.setExclusionRects(boxes);
     });
     void this.landsdLandmarks.init();
 
-    // 1c. Live Official HKSAR Open3Dhk Full-Territory Photorealistic Cesium 3D Tiles (Google Earth class!)
-    this.hk3dTiles = new HK3DTilesStreamer((live, mode) => {
-      const isPhotoMesh = live && mode === 'photomesh';
-      // In F2 Photomesh mode: hide ALL fake procedural roads/sidewalks/lamps/walls so ONLY real
-      // aerial-scanned streets, buildings, trees & Victoria Peak show — while keeping 100% of
-      // building colliders, real street names & minimap active!
-      this.hkStreamer?.setHideAllVisuals(isPhotoMesh);
-      this.hkStreamer?.setSuppressBuildingMeshes(live);
-      this.landsdLandmarks?.setVisible(!live);
+    // 1c. Live Official HKSAR Open3Dhk Full-Territory Cesium 3D Tiles (Hybrid Street + Skyline Mode)
+    this.hk3dTiles = new HK3DTilesStreamer((live) => {
+      // Hybrid Street-Level Mode: NEVER hide crisp local procedural buildings or high-detail GLBs
+      // in the street-level near zone (0m–90m). When refined 3D Tiles skyline (> 90m) is live,
+      // smoothly hand off local procedural buildings past 94m to 3D Tiles skyline with zero z-fighting!
+      this.hkStreamer?.setHideAllVisuals(false);
+      this.hkStreamer?.setSuppressBuildingMeshes(false);
+      this.hkStreamer?.setNearOnlyMaxRadius(live ? HK3DTilesStreamer.HYBRID_NEAR_RADIUS + 4.0 : 99999.0);
+      this.landsdLandmarks?.setVisible(true);
       if (this.proceduralPropsGroup) {
-        this.proceduralPropsGroup.visible = !isPhotoMesh;
+        this.proceduralPropsGroup.visible = true;
       }
     });
     sceneRoot.add(this.hk3dTiles.root);
@@ -123,8 +130,14 @@ export class HKMacauRegion implements IRegionDefinition {
     this.hk3dTiles?.initRenderer(renderer, camera, quality);
   }
 
-  update3DTiles(playerX: number, camera: THREE.Camera, renderer: THREE.WebGLRenderer): void {
-    this.hk3dTiles?.update(playerX, camera, renderer);
+  update3DTiles(
+    playerX: number,
+    camera: THREE.Camera,
+    renderer: THREE.WebGLRenderer,
+    playerY = 0,
+    playerZ = 0
+  ): void {
+    this.hk3dTiles?.update(playerX, camera, renderer, playerY, playerZ);
   }
 
   set3DTilesMode(mode: HK3DTilesMode): void {
@@ -155,9 +168,63 @@ export class HKMacauRegion implements IRegionDefinition {
     return this.hk3dTiles?.getFailedReason() ?? null;
   }
 
+  ensureLocalBuildingsFallbackVisible(): void {
+    this.hkStreamer?.setHideAllVisuals(false);
+    this.hkStreamer?.setSuppressBuildingMeshes(false);
+    this.macauStreamer?.setHideAllVisuals(false);
+    this.macauStreamer?.setSuppressBuildingMeshes(false);
+    if (!this.hk3dTiles?.isLive()) {
+      this.hkStreamer?.setNearOnlyMaxRadius(99999.0);
+    }
+    this.landsdLandmarks?.setVisible(true);
+  }
+
+  getVisualDiagnostics(): RegionVisualDiagnostics {
+    const tilesDiag = this.hk3dTiles?.getDiagnostics() ?? {
+      nearFineCount: 0,
+      totalCount: 0,
+      skylineReady: false,
+      mode: 'off' as HK3DTilesMode,
+    };
+    const glbDiag = this.landsdLandmarks?.getDiagnostics() ?? {
+      loaded: 0,
+      queued: 0,
+      pendingIds: [],
+    };
+    const localOn = Boolean(this.hkStreamer?.isLocalBuildingsVisible() ?? true);
+    return {
+      localBldgOn: localOn,
+      tilesNearFine: tilesDiag.nearFineCount,
+      tilesTotal: tilesDiag.totalCount,
+      glbLoaded: glbDiag.loaded,
+      glbQueued: glbDiag.queued,
+    };
+  }
+
   applyEnvironmentTuning(roadRoughness: number, wetReflect: number, nightFactor: number): void {
     this.hkStreamer?.applyEnvironmentTuning(roadRoughness, wetReflect, nightFactor);
     this.macauStreamer?.applyEnvironmentTuning(roadRoughness, wetReflect, nightFactor);
+    this.landsdLandmarks?.setNightFactor(nightFactor);
+    this.skylineNightFactor = nightFactor;
+    const boost = 0.25 + nightFactor * 1.15;
+    for (const item of this.skylineGlowMats) {
+      item.mat.color.copy(item.baseColor).multiplyScalar(boost);
+      item.mat.opacity = 0.22 + nightFactor * 0.78;
+    }
+    if (this.waterMesh && this.waterMesh.material instanceof THREE.ShaderMaterial) {
+      const u = this.waterMesh.material.uniforms;
+      if (nightFactor > 0.5) {
+        u.uDeepColor.value.set('#050d1a');
+        u.uShallowColor.value.set('#0b2038');
+        u.uGlowA.value.set('#22e4ff');
+        u.uGlowB.value.set('#ff4d94');
+      } else {
+        u.uDeepColor.value.set('#0b2f4d');
+        u.uShallowColor.value.set('#18557c');
+        u.uGlowA.value.set('#80d4ff');
+        u.uGlowB.value.set('#ffe2a8');
+      }
+    }
   }
 
   streamAround(playerX: number, playerZ: number): void {
@@ -174,21 +241,84 @@ export class HKMacauRegion implements IRegionDefinition {
     }
 
     if (inMacauArea) {
+      this.macauStreamer?.setLocalPlayerPos(playerX, playerZ);
       this.macauStreamer?.update(playerX, playerZ);
     } else {
+      this.hkStreamer?.setLocalPlayerPos(playerX, playerZ);
       this.hkStreamer?.update(playerX, playerZ);
-      if (!this.hk3dTiles?.isLive()) {
-        this.landsdLandmarks?.update(playerX, playerZ);
-      }
+      // Always allow high-detail LandsD GLB landmarks to enhance near-field street view
+      this.landsdLandmarks?.update(playerX, playerZ);
     }
+  }
+
+  async preloadArea(
+    playerX: number,
+    playerZ: number,
+    onProgress?: (loaded: number, total: number) => void,
+    timeoutMs = 6500
+  ): Promise<RegionPreloadResult> {
+    const deadline = Date.now() + timeoutMs;
+    const inMacauArea = playerX < MACAU_OFFSET_X + 3600;
+    if (this.macauGroup) {
+      this.macauGroup.visible = inMacauArea;
+    }
+    const streamer = inMacauArea ? this.macauStreamer : this.hkStreamer;
+    if (!streamer) {
+      onProgress?.(1, 1);
+      return {
+        loadedChunks: 0,
+        totalChunks: 0,
+        pendingChunks: [],
+        glbLoaded: 0,
+        glbQueued: 0,
+        pendingGlbs: [],
+        timedOut: false,
+      };
+    }
+
+    // 1. Preload surrounding chunks AND priority 220m real LandsD photo-textured GLBs concurrently
+    const glbBudgetMs = Math.min(3400, Math.floor(timeoutMs * 0.62));
+    const [gridRes, glbRes] = await Promise.all([
+      streamer.preloadArea(playerX, playerZ, onProgress, timeoutMs),
+      !inMacauArea && this.landsdLandmarks
+        ? this.landsdLandmarks.preloadNear(playerX, playerZ, 220, glbBudgetMs)
+        : Promise.resolve({ loaded: 0, queued: 0, pendingIds: [] as string[], timedOut: false }),
+    ]);
+
+    // 2. If any GLB loaded and added per-building exclusion rects, immediately ensure overlapping spawn chunks are rebuilt
+    let finalGridRes = gridRes;
+    const remainingMs = deadline - Date.now();
+    if (!inMacauArea && glbRes.loaded > 0 && remainingMs > 250) {
+      finalGridRes = await streamer.preloadArea(playerX, playerZ, onProgress, remainingMs);
+    }
+
+    // Guarantee local buildings remain visible (zero holes / zero coarse-blob fallback)
+    this.ensureLocalBuildingsFallbackVisible();
+
+    return {
+      loadedChunks: finalGridRes.loaded,
+      totalChunks: finalGridRes.total,
+      pendingChunks: finalGridRes.pendingKeys,
+      glbLoaded: glbRes.loaded,
+      glbQueued: glbRes.queued,
+      pendingGlbs: glbRes.pendingIds,
+      timedOut: finalGridRes.timedOut || glbRes.timedOut,
+    };
   }
 
   setStreamQualityRadius(radius: number, quality?: QualityPreset): void {
     this.hkStreamer?.setStreamRadius(radius);
     this.macauStreamer?.setStreamRadius(radius);
-    this.landsdLandmarks?.setQualityCap(radius <= 1 ? 12 : quality === 'medium' ? 22 : 30);
+    // Load rich real HKSAR LandsD photo-textured buildings across all presets (16 high / 12 medium / 6 low)
+    const landsdCap = quality === 'low' ? 6 : quality === 'medium' ? 12 : 16;
+    this.landsdLandmarks?.setQualityCap(landsdCap);
     if (quality) {
+      this.hkStreamer?.setQualityPreset(quality);
+      this.macauStreamer?.setQualityPreset(quality);
       this.hk3dTiles?.setQuality(quality);
+      if (this.waterMesh && this.waterMesh.material instanceof THREE.ShaderMaterial) {
+        this.waterMesh.material.uniforms.uHighReflection.value = quality === 'high' ? 1.0 : 0.0;
+      }
     }
   }
 
@@ -231,10 +361,11 @@ export class HKMacauRegion implements IRegionDefinition {
     const waterMat = new THREE.ShaderMaterial({
       uniforms: {
         uTime: { value: 0 },
-        uDeepColor: { value: new THREE.Color('#071826') },
-        uShallowColor: { value: new THREE.Color('#0e324a') },
-        uGlowA: { value: new THREE.Color('#24d8ff') },
-        uGlowB: { value: new THREE.Color('#ffb84d') },
+        uDeepColor: { value: new THREE.Color('#040a14') },
+        uShallowColor: { value: new THREE.Color('#0a1b2e') },
+        uGlowA: { value: new THREE.Color('#1ea4cc') },
+        uGlowB: { value: new THREE.Color('#c8447c') },
+        uHighReflection: { value: 1.0 },
       },
       vertexShader: `
         varying vec3 vWorldPos;
@@ -250,16 +381,29 @@ export class HKMacauRegion implements IRegionDefinition {
         uniform vec3 uShallowColor;
         uniform vec3 uGlowA;
         uniform vec3 uGlowB;
+        uniform float uHighReflection;
         varying vec3 vWorldPos;
         void main() {
-          vec2 p = vWorldPos.xz * 0.055;
-          float w1 = sin(p.x * 1.6 + uTime * 1.5) * cos(p.y * 1.9 - uTime * 1.2);
-          float w2 = sin(p.x * 3.8 - p.y * 2.7 + uTime * 2.4) * 0.5;
-          float ripple = clamp((w1 + w2) * 0.5 + 0.5, 0.0, 1.0);
-          vec3 base = mix(uDeepColor, uShallowColor, ripple * 0.65);
-          float glintA = pow(max(0.0, sin(p.x * 5.2 + uTime * 2.1) * cos(p.y * 6.4 - uTime * 1.7)), 6.0);
-          float glintB = pow(max(0.0, cos(p.x * 4.1 - uTime * 1.6) * sin(p.y * 5.5 + uTime * 2.2)), 7.0);
-          vec3 col = base + uGlowA * glintA * 0.45 + uGlowB * glintB * 0.55;
+          // Organic multi-directional harbour ripples (no repeating polka-dot grid)
+          vec2 p = vWorldPos.xz * 0.032;
+          float w1 = sin(p.x * 1.3 + p.y * 0.7 + uTime * 1.15);
+          float w2 = sin(p.x * -0.9 + p.y * 1.6 - uTime * 0.92);
+          float w3 = sin(p.x * 2.4 - p.y * 2.1 + uTime * 1.65) * 0.45;
+          float wave = clamp((w1 + w2 + w3) * 0.25 + 0.5, 0.0, 1.0);
+          vec3 col = mix(uDeepColor, uShallowColor, wave * 0.55);
+
+          vec3 viewDir = normalize(cameraPosition - vWorldPos);
+          float fresnel = pow(1.0 - max(viewDir.y, 0.0), 3.4);
+          // Subtle horizon sheen
+          col += vec3(0.06, 0.11, 0.18) * fresnel * (0.4 + wave * 0.5);
+
+          // High preset only: subtle grazing-angle Fresnel skyline neon reflection streaks on Victoria Harbour
+          if (uHighReflection > 0.5) {
+            float shimmer = smoothstep(0.62, 0.95, wave);
+            float band = pow(max(0.0, sin(vWorldPos.x * 0.011 + w1 * 0.85)), 4.0);
+            vec3 reflCol = mix(uGlowA, uGlowB, 0.5 + 0.5 * sin(vWorldPos.x * 0.0055));
+            col += reflCol * fresnel * (0.14 + band * shimmer * 0.34);
+          }
           gl_FragColor = vec4(col, 1.0);
         }
       `,
@@ -350,9 +494,12 @@ export class HKMacauRegion implements IRegionDefinition {
     const lotusDome = new THREE.Mesh(new THREE.SphereGeometry(22, 16, 12), goldMat);
     lotusDome.position.set(ox - 1600, 14, oz + 45);
     mGroup.add(lotusDome);
-    const lotusTower = new THREE.Mesh(new THREE.ConeGeometry(20, 118, 8), goldMat);
-    lotusTower.position.set(ox - 1600, 74, oz + 45);
-    mGroup.add(lotusTower);
+    const lotusLower = new THREE.Mesh(new THREE.CylinderGeometry(17, 11, 56, 12), goldMat);
+    lotusLower.position.set(ox - 1600, 52, oz + 45);
+    mGroup.add(lotusLower);
+    const lotusUpper = new THREE.Mesh(new THREE.CylinderGeometry(5, 17, 62, 12), goldMat);
+    lotusUpper.position.set(ox - 1600, 111, oz + 45);
+    mGroup.add(lotusUpper);
 
     // Ruins of St. Paul's Facade
     const stoneMat = new THREE.MeshStandardMaterial({ color: '#c8b89b', roughness: 0.85 });
@@ -463,19 +610,127 @@ export class HKMacauRegion implements IRegionDefinition {
     if (fasciaInst.instanceColor) fasciaInst.instanceColor.needsUpdate = true;
     root.add(canopyInst, glassInst, fasciaInst);
 
-    // Iconic glowing twin rooftop antennas atop Bank of China Tower (190, 303m, 300)
+    // Iconic Victoria Harbour Skyline Architectural Night Accents (BOC, Two IFC, The Center, HKCEC, ICC)
+    // Minimal draw calls, night-adaptive neon brightness, positioned at true 1:1 HK1980 coordinates!
+    const makeGlowMat = (hex: string): THREE.MeshBasicMaterial => {
+      const baseColor = new THREE.Color(hex);
+      const mat = new THREE.MeshBasicMaterial({
+        color: baseColor.clone().multiplyScalar(1.35),
+        transparent: true,
+        opacity: 0.95,
+        toneMapped: false,
+      });
+      this.skylineGlowMats.push({ mat, baseColor });
+      return mat;
+    };
+
+    const bocGlowMat = makeGlowMat('#8ee8ff');
+    const ifcGlowMat = makeGlowMat('#d8f2ff');
+    const iccGlowMat = makeGlowMat('#36d8ff');
+    const cecGlowMat = makeGlowMat('#ff6ca8');
+    const centerCrownMat = makeGlowMat('#ff48a8');
+    this.centerCrownMat = centerCrownMat;
+
+    // 1. Bank of China Tower (中銀大廈, x=190, z=300): twin rooftop spires + signature glowing X-bracing diagonals
     const spireMat = new THREE.MeshStandardMaterial({
       color: '#dce8f6',
       emissive: '#78d4ff',
-      emissiveIntensity: 1.5,
+      emissiveIntensity: 1.65,
       metalness: 0.7,
       roughness: 0.25,
     });
-    for (const ox of [-7, 7]) {
-      const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.9, 64, 8), spireMat);
-      mast.position.set(190 + ox, 335, 300);
-      root.add(mast);
+    const mastInst = new THREE.InstancedMesh(new THREE.CylinderGeometry(0.35, 0.9, 64, 8), spireMat, 2);
+    const bd = new THREE.Object3D();
+    [-7, 7].forEach((ox, idx) => {
+      bd.position.set(190 + ox, 335, 300);
+      bd.rotation.set(0, 0, 0);
+      bd.scale.set(1, 1, 1);
+      bd.updateMatrix();
+      mastInst.setMatrixAt(idx, bd.matrix);
+    });
+    mastInst.instanceMatrix.needsUpdate = true;
+    root.add(mastInst);
+    const bocRibGeo = new THREE.BoxGeometry(1.1, 46, 1.1);
+    const bocMatrices: THREE.Matrix4[] = [];
+    for (const tierY of [110, 165, 220, 270]) {
+      for (const faceZ of [-24, 24]) {
+        for (const tilt of [-0.62, 0.62]) {
+          bd.position.set(190, tierY, 300 + faceZ);
+          bd.rotation.set(0, 0, tilt);
+          bd.scale.set(1, 1, 1);
+          bd.updateMatrix();
+          bocMatrices.push(bd.matrix.clone());
+        }
+      }
+      for (const faceX of [-24, 24]) {
+        for (const tilt of [-0.62, 0.62]) {
+          bd.position.set(190 + faceX, tierY, 300);
+          bd.rotation.set(tilt, 0, 0);
+          bd.scale.set(1, 1, 1);
+          bd.updateMatrix();
+          bocMatrices.push(bd.matrix.clone());
+        }
+      }
     }
+    const bocInst = new THREE.InstancedMesh(bocRibGeo, bocGlowMat, bocMatrices.length);
+    bocMatrices.forEach((m, idx) => bocInst.setMatrixAt(idx, m));
+    bocInst.instanceMatrix.needsUpdate = true;
+    root.add(bocInst);
+
+    // 2. Two IFC (國際金融中心二期, x=-25, z=-195, height ~415m): 8 vertical glowing corner/crown ribs + crown ring
+    const ifcRibGeo = new THREE.BoxGeometry(1.3, 395, 1.3);
+    const ifcInst = new THREE.InstancedMesh(ifcRibGeo, ifcGlowMat, 8);
+    const ifcAngles = [0, 1, 2, 3, 4, 5, 6, 7];
+    ifcAngles.forEach((k, idx) => {
+      const a = (k / 8) * Math.PI * 2;
+      bd.position.set(-25 + Math.cos(a) * 26, 205, -195 + Math.sin(a) * 26);
+      bd.rotation.set(0, a, 0);
+      bd.scale.set(1, k % 2 === 0 ? 1.0 : 0.92, 1);
+      bd.updateMatrix();
+      ifcInst.setMatrixAt(idx, bd.matrix);
+    });
+    ifcInst.instanceMatrix.needsUpdate = true;
+    root.add(ifcInst);
+
+    // 3. The Center (中環中心, x=-485, z=-45, height ~346m): iconic color-cycling neon crown rings + spire
+    const centerCrown = new THREE.Mesh(new THREE.TorusGeometry(19, 1.35, 8, 24), centerCrownMat);
+    centerCrown.rotation.x = Math.PI / 2;
+    centerCrown.position.set(-485, 312, -45);
+    root.add(centerCrown);
+    const centerSpire = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 1.4, 54, 8), centerCrownMat);
+    centerSpire.position.set(-485, 340, -45);
+    root.add(centerSpire);
+
+    // 4. HKCEC (香港會議展覽中心, Wan Chai Waterfront, x=1220, z=-255): gull-wing neon harbour roof ribbons
+    const cecRibGeo = new THREE.BoxGeometry(118, 1.6, 2.2);
+    const cecInst = new THREE.InstancedMesh(cecRibGeo, cecGlowMat, 3);
+    [-16, 0, 16].forEach((dz, idx) => {
+      bd.position.set(1220, 39 + (idx === 1 ? 6 : 0), -255 + dz);
+      bd.rotation.set(0, 0.08, idx === 1 ? 0 : (idx - 1) * 0.06);
+      bd.scale.set(idx === 1 ? 1.15 : 0.92, 1, 1);
+      bd.updateMatrix();
+      cecInst.setMatrixAt(idx, bd.matrix);
+    });
+    cecInst.instanceMatrix.needsUpdate = true;
+    root.add(cecInst);
+
+    // 5. ICC (環球貿易廣場, West Kowloon across Victoria Harbour, x=5, z=-2190, height ~484m): soaring media-wall light strips
+    const iccStripGeo = new THREE.BoxGeometry(2.8, 455, 2.8);
+    const iccInst = new THREE.InstancedMesh(iccStripGeo, iccGlowMat, 4);
+    [
+      [-32, -32],
+      [32, -32],
+      [-32, 32],
+      [32, 32],
+    ].forEach(([dx, dz], idx) => {
+      bd.position.set(5 + dx, 232, -2190 + dz);
+      bd.rotation.set(0, 0, 0);
+      bd.scale.set(1, 1, 1);
+      bd.updateMatrix();
+      iccInst.setMatrixAt(idx, bd.matrix);
+    });
+    iccInst.instanceMatrix.needsUpdate = true;
+    root.add(iccInst);
   }
 
   private buildSlowStealthTransit(root: THREE.Group): void {
@@ -525,6 +780,7 @@ export class HKMacauRegion implements IRegionDefinition {
       money_changer: '#ffd740',
       casino_boat: '#f5b041',
       apliu_tech: '#26c6da',
+      photo_spot: '#ff52b8',
     };
 
     const mat = new THREE.MeshBasicMaterial({
@@ -582,6 +838,10 @@ export class HKMacauRegion implements IRegionDefinition {
       (this.beaconInst.material as THREE.MeshBasicMaterial).opacity =
         0.58 + Math.sin(elapsed * 3.5) * 0.22;
     }
+    if (this.centerCrownMat && this.skylineNightFactor > 0.25) {
+      const hue = (elapsed * 0.06) % 1;
+      this.centerCrownMat.color.setHSL(hue, 0.92, 0.62).multiplyScalar(0.35 + this.skylineNightFactor * 1.15);
+    }
   }
 
   getDistrictAt(x: number, z: number) {
@@ -607,6 +867,8 @@ export class HKMacauRegion implements IRegionDefinition {
     this.macauGroup = null;
     this.saiVanUpperBarrier = null;
     this.fountainParticles = null;
+    this.skylineGlowMats = [];
+    this.centerCrownMat = null;
     this.beaconInst = null;
     this.tramMesh = null;
     this.ferryMesh = null;

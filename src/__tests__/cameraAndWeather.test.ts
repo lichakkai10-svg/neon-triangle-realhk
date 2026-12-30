@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import * as THREE from 'three';
 import { CameraController } from '../camera/CameraController';
-import { WEATHER_PROFILES } from '../core/GameConfig';
+import { QUALITY_SETTINGS, WEATHER_PROFILES } from '../core/GameConfig';
 import { ElevationField } from '../world/ElevationField';
+import { PBRTextureFactory } from '../assets/PBRTextureFactory';
+import { WeatherSystem } from '../world/WeatherSystem';
 
 describe('3-State Unparented Camera, Weather Grip Reset & Elevation', () => {
   it('enforces exact 3-state camera offsets (6m/2.2m driving, 4.5m/2.0m foot, >=2.8m right-shoulder aim)', () => {
@@ -73,5 +76,27 @@ describe('3-State Unparented Camera, Weather Grip Reset & Elevation', () => {
     expect(svClear.y).toBeGreaterThan(svT8.y);
     expect(svT8.kind).toBe('lower_bridge');
     expect(svT8.y).toBeCloseTo(15, 0);
+  });
+
+  it('enforces single shadow-casting DirectionalLight on medium/high and disables shadows on low', () => {
+    const scene = new THREE.Scene();
+    const textures = new PBRTextureFactory();
+    const weather = new WeatherSystem(scene, textures, 'medium');
+
+    expect(weather.getDynamicShadowLightCount()).toBe(1);
+
+    weather.setQuality('low');
+    expect(weather.getDynamicShadowLightCount()).toBe(0);
+
+    weather.setQuality('high');
+    expect(weather.getDynamicShadowLightCount()).toBe(1);
+
+    expect(QUALITY_SETTINGS.low.chunkRadius).toBe(1);
+    expect(QUALITY_SETTINGS.medium.chunkRadius).toBe(1);
+    expect(QUALITY_SETTINGS.high.chunkRadius).toBe(1);
+    expect(QUALITY_SETTINGS.low.maxTraffic).toBeLessThan(QUALITY_SETTINGS.medium.maxTraffic);
+    expect(QUALITY_SETTINGS.medium.maxTraffic).toBeLessThan(QUALITY_SETTINGS.high.maxTraffic);
+
+    weather.dispose();
   });
 });

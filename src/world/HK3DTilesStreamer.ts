@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { TilesRenderer } from '3d-tiles-renderer';
-import { GLTFExtensionsPlugin } from '3d-tiles-renderer/plugins';
+import { GLTFExtensionsPlugin, TilesFadePlugin } from '3d-tiles-renderer/plugins';
 import { KTX2Loader } from 'three/examples/jsm/loaders/KTX2Loader.js';
 import type { QualityPreset } from '../core/types';
 
@@ -39,7 +39,6 @@ function llhToEcef(latDeg: number, lonDeg: number, h: number): [number, number, 
  * Builds an exact right-handed proper rotation + translation Matrix4 (det = +1)
  * mapping WGS84 ECEF coordinates into Neon Triangle's HK1980 game frame:
  *   +X = East, +Y = Up (aligned to Central street level), +Z = South (-North).
- * Verified to 0.03m accuracy against Bank of China Tower (E=834740, N=815636).
  */
 function buildEcefToGameMatrix(groundOffsetY: number): THREE.Matrix4 {
   const lat = (ORIGIN_LAT_DEG * Math.PI) / 180.0;
@@ -70,12 +69,85 @@ function buildEcefToGameMatrix(groundOffsetY: number): THREE.Matrix4 {
   return m;
 }
 
+export interface HK3DTilesTileQualityInput {
+  distXZ: number;
+  geometricError: number;
+  isLeaf: boolean;
+  texturesDecoded: boolean;
+}
+
+export interface HK3DTilesDiagnostics {
+  nearFineCount: number;
+  totalCount: number;
+  skylineReady: boolean;
+  mode: HK3DTilesMode;
+}
+
+interface LoadedTileRecord {
+  scene: THREE.Object3D;
+  geometricError: number;
+  isLeaf: boolean;
+  decoded: boolean;
+  hasCenter: boolean;
+  center: THREE.Vector3;
+  pendingMeshes: Array<{ mesh: THREE.Mesh; maps: THREE.Texture[] }>;
+}
+
+/**
+ * Pure LOD + distance gating evaluator (exported for unit tests).
+ * Rejects coarse root/low-LOD tiles and undecoded meshes so melted blobs never trigger readiness.
+ */
+export function evaluateHK3DTilesQuality(
+  tiles: ReadonlyArray<HK3DTilesTileQualityInput>,
+  nearRadiusM = 150,
+  maxFineGeometricError = 2.0
+): { nearFineCount: number; midFineCount: number; skylineReady: boolean } {
+  let nearFineCount = 0;
+  let midFineCount = 0;
+  for (let i = 0; i < tiles.length; i++) {
+    const t = tiles[i];
+    if (!t.texturesDecoded) continue;
+    const isFineLod = t.isLeaf || (Number.isFinite(t.geometricError) && t.geometricError <= maxFineGeometricError);
+    if (t.distXZ <= nearRadiusM && isFineLod) {
+      nearFineCount++;
+    }
+    const isMidFine = t.isLeaf || (Number.isFinite(t.geometricError) && t.geometricError <= 4.0);
+    if (t.distXZ <= 360 && isMidFine) {
+      midFineCount++;
+    }
+  }
+  const skylineReady = nearFineCount >= 2 || (nearFineCount >= 1 && midFineCount >= 4);
+  return { nearFineCount, midFineCount, skylineReady };
+}
+
+function isTextureDecoded(tex: THREE.Texture | null | undefined): boolean {
+  if (!tex) return false;
+  const img = tex.image as
+    | { width?: number; height?: number; complete?: boolean; naturalWidth?: number }
+    | null
+    | undefined;
+  if (!img) return false;
+  if (typeof img.complete === 'boolean' && !img.complete) return false;
+  if (typeof img.naturalWidth === 'number' && img.naturalWidth <= 0) return false;
+  if (typeof img.width === 'number' && img.width <= 0) return false;
+  return true;
+}
+
 /**
  * Streams live official HKSAR Lands Department Cesium 3D Tiles across all 18 districts
- * of Hong Kong (Hong Kong Island, Kowloon, New Territories, Lantau) directly into Three.js
- * with GPU-compressed KTX2 textures (hardware ASTC on iPhone Safari) and automatic LOD.
+ * of Hong Kong (Hong Kong Island, Kowloon, New Territories, Lantau) directly into Three.js:
+ * - Hybrid Street-Level Mode: strictly discards ALL 3D Tiles photomesh/3DSD fragments within
+ *   0m–90m of the player (regardless of height) so crisp local procedural buildings, 0–6m HK
+ *   modular storefronts, and high-detail LandsD GLB landmarks own the street view while refined
+ *   3D Tiles provide the mid/far skyline (> 90m).
+ * - Distance + LOD quality gating: never reveals tiles on coarse root tiles; requires near-field
+ *   tiles within 150m to refine to fine LOD (geometricError <= 2.0 or leaf) with decoded textures.
  */
 export class HK3DTilesStreamer {
+  static readonly HYBRID_NEAR_RADIUS = 90.0;
+  static readonly NEAR_FINE_CHECK_RADIUS = 150.0;
+  static readonly MAX_FINE_GEOMETRIC_ERROR = 2.0;
+
   readonly root = new THREE.Group();
   private tiles: TilesRenderer | null = null;
   private ktx2Loader: KTX2Loader | null = null;
@@ -84,6 +156,7 @@ export class HK3DTilesStreamer {
   private mode: HK3DTilesMode = 'photomesh';
   private quality: QualityPreset = 'high';
   private loadedModelCount = 0;
+  private nearFineCount = 0;
   private liveReported = false;
   private disposed = false;
   private failedReason: string | null = null;
@@ -91,13 +164,14 @@ export class HK3DTilesStreamer {
   private loadErrorCount = 0;
   private daylightFactor = 1.0;
   private tintColor = new THREE.Color('#ffffff');
-  private raycaster = new THREE.Raycaster();
-  private rayOrigin = new THREE.Vector3();
-  private rayDown = new THREE.Vector3(0, -1, 0);
-  private lastGroundSampleX = Number.NaN;
-  private lastGroundSampleZ = Number.NaN;
-  private lastGroundSampleTime = 0;
-  private lastGroundSampleY: number | null = null;
+  private loadedRecords = new Map<THREE.Object3D, LoadedTileRecord>();
+  private tmpBox = new THREE.Box3();
+  private lastGateEvalTime = 0;
+  private hybridUniforms = {
+    uPlayerPos: { value: new THREE.Vector3(242, 0, 29) },
+    uHideRadius: { value: HK3DTilesStreamer.HYBRID_NEAR_RADIUS },
+    uNightFactor: { value: 0.85 },
+  };
   private onLiveStateChange?: (live: boolean, mode: HK3DTilesMode) => void;
 
   constructor(onLiveStateChange?: (live: boolean, mode: HK3DTilesMode) => void) {
@@ -133,6 +207,19 @@ export class HK3DTilesStreamer {
     return this.loadedModelCount;
   }
 
+  getNearFineTileCount(): number {
+    return this.nearFineCount;
+  }
+
+  getDiagnostics(): HK3DTilesDiagnostics {
+    return {
+      nearFineCount: this.nearFineCount,
+      totalCount: this.loadedModelCount,
+      skylineReady: this.isLive(),
+      mode: this.mode,
+    };
+  }
+
   getFailedReason(): string | null {
     return this.failedReason;
   }
@@ -145,14 +232,16 @@ export class HK3DTilesStreamer {
   }
 
   setDaylightFactor(day01: number): void {
-    const clamped = Math.max(0.28, Math.min(1.0, day01));
-    if (Math.abs(clamped - this.daylightFactor) < 0.03) return;
+    const clamped = Math.max(0.22, Math.min(1.0, day01));
+    if (Math.abs(clamped - this.daylightFactor) < 0.025) return;
     this.daylightFactor = clamped;
-    // Daylight = crisp 100% real photo color (#ffffff); Night = atmospheric cool moonlit tint
+    const night = Math.max(0, Math.min(1, (0.92 - clamped) / 0.65));
+    this.hybridUniforms.uNightFactor.value = night;
+    // Daylight = crisp 100% real photo color (#ffffff); Night = deep cool indigo base so synthesized HK window/neon lights pop
     this.tintColor.setRGB(
-      0.34 + 0.66 * clamped,
-      0.40 + 0.60 * clamped,
-      0.50 + 0.50 * clamped
+      0.20 + 0.80 * clamped,
+      0.26 + 0.74 * clamped,
+      0.40 + 0.60 * clamped
     );
     if (!this.tiles) return;
     this.tiles.group.traverse((obj) => {
@@ -171,34 +260,10 @@ export class HK3DTilesStreamer {
 
   /**
    * Throttled downward raycast onto streamed F2 oblique aerial 3D mesh near (x, z).
-   * Cached spatially (1.2m) & temporally (90ms) to avoid per-frame full-tileset CPU raycast spikes.
+   * In Hybrid Street-Level Mode (0m–90m owned by crisp local roads/buildings), returns null
+   * so vehicle/character grounding always follows crisp local streets with zero lump snapping.
    */
-  sampleGroundHeight(x: number, z: number, refY: number): number | null {
-    if (!this.tiles || !this.liveReported || this.mode !== 'photomesh' || !this.root.visible) {
-      return null;
-    }
-    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    const dx = x - this.lastGroundSampleX;
-    const dz = z - this.lastGroundSampleZ;
-    if (dx * dx + dz * dz < 1.44 && now - this.lastGroundSampleTime < 90) {
-      return this.lastGroundSampleY;
-    }
-    this.lastGroundSampleX = x;
-    this.lastGroundSampleZ = z;
-    this.lastGroundSampleTime = now;
-
-    this.rayOrigin.set(x, refY + 2.4, z);
-    this.raycaster.set(this.rayOrigin, this.rayDown);
-    this.raycaster.far = 6.5;
-    const hits = this.raycaster.intersectObject(this.tiles.group, true);
-    for (let i = 0; i < hits.length; i++) {
-      const hy = hits[i].point.y;
-      if (hy >= refY - 3.2 && hy <= refY + 1.6) {
-        this.lastGroundSampleY = hy;
-        return hy;
-      }
-    }
-    this.lastGroundSampleY = null;
+  sampleGroundHeight(_x: number, _z: number, _refY: number): number | null {
     return null;
   }
 
@@ -216,15 +281,15 @@ export class HK3DTilesStreamer {
   }
 
   private applyQualityBudgets(tiles: TilesRenderer, quality: QualityPreset): void {
-    // Balanced mobile/desktop 3D Tiles budgets so Safari & mid-range GPUs stay fluid without OOM
-    tiles.errorTarget = quality === 'high' ? 3.0 : quality === 'medium' ? 5.0 : 8.0;
-    tiles.maxDepth = 24;
-    tiles.loadSiblings = false;
-    tiles.downloadQueue.maxJobsPerOrigin = quality === 'low' ? 6 : quality === 'medium' ? 10 : 12;
+    // Tight screen-space error target for mobile Safari so tiles refine cleanly before becoming visible
+    tiles.errorTarget = quality === 'high' ? 1.5 : quality === 'medium' ? 2.0 : 2.6;
+    tiles.maxDepth = 26;
+    tiles.loadSiblings = true;
+    tiles.downloadQueue.maxJobsPerOrigin = quality === 'low' ? 8 : quality === 'medium' ? 12 : 16;
     tiles.parseQueue.maxJobs = quality === 'low' ? 2 : 4;
-    tiles.lruCache.minSize = quality === 'low' ? 80 : 160;
-    tiles.lruCache.maxSize = quality === 'high' ? 340 : quality === 'medium' ? 220 : 140;
-    tiles.lruCache.maxBytesSize = (quality === 'high' ? 160 : quality === 'medium' ? 110 : 75) * 1024 * 1024;
+    tiles.lruCache.minSize = quality === 'low' ? 110 : 180;
+    tiles.lruCache.maxSize = quality === 'high' ? 420 : quality === 'medium' ? 280 : 200;
+    tiles.lruCache.maxBytesSize = (quality === 'high' ? 185 : quality === 'medium' ? 135 : 105) * 1024 * 1024;
   }
 
   private clearConnectTimeout(): void {
@@ -242,13 +307,149 @@ export class HK3DTilesStreamer {
     this.reportLive(false);
   }
 
+  private injectStrictNearDiscard(mat: THREE.Material, cacheKey: string): void {
+    const uniforms = this.hybridUniforms;
+    mat.customProgramCacheKey = () => cacheKey;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uPlayerPos = uniforms.uPlayerPos;
+      shader.uniforms.uHideRadius = uniforms.uHideRadius;
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+varying vec3 vHybridWorldPos;`
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+vHybridWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform vec3 uPlayerPos;
+uniform float uHideRadius;
+varying vec3 vHybridWorldPos;`
+        )
+        .replace(
+          '#include <clipping_planes_fragment>',
+          `#include <clipping_planes_fragment>
+if (length(vHybridWorldPos.xz - uPlayerPos.xz) < uHideRadius) discard;`
+        );
+    };
+  }
+
+  private convertPhotomeshMaterial(
+    origMat: THREE.Material | undefined,
+    hasVertexColors: boolean,
+    maxAniso: number
+  ): { mat: THREE.MeshBasicMaterial; map: THREE.Texture | null } {
+    const src = origMat as THREE.MeshStandardMaterial | THREE.MeshBasicMaterial | undefined;
+    const map = src && 'map' in src ? src.map ?? null : null;
+    if (map) {
+      map.anisotropy = maxAniso;
+      map.magFilter = THREE.LinearFilter;
+      map.needsUpdate = true;
+    }
+
+    // Photomesh photos already contain baked sunlight & shadows — use unlit MeshBasicMaterial
+    const mat = new THREE.MeshBasicMaterial({
+      map,
+      color: this.tintColor.clone(),
+      vertexColors: hasVertexColors,
+      fog: true,
+    });
+
+    const uniforms = this.hybridUniforms;
+    mat.customProgramCacheKey = () => 'hk-hybrid-photomesh-skyline-v3';
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uPlayerPos = uniforms.uPlayerPos;
+      shader.uniforms.uHideRadius = uniforms.uHideRadius;
+      shader.uniforms.uNightFactor = uniforms.uNightFactor;
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+varying vec3 vHybridWorldPos;`
+        )
+        .replace(
+          '#include <worldpos_vertex>',
+          `#include <worldpos_vertex>
+vHybridWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;`
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          `#include <common>
+uniform vec3 uPlayerPos;
+uniform float uHideRadius;
+uniform float uNightFactor;
+varying vec3 vHybridWorldPos;
+float hkHash21(vec2 p) {
+  p = fract(p * vec2(123.34, 456.21));
+  p += dot(p, p + 45.32);
+  return fract(p.x * p.y);
+}`
+        )
+        .replace(
+          '#include <clipping_planes_fragment>',
+          `#include <clipping_planes_fragment>
+// Hybrid Street-Level Mode: discard ALL 3D Tiles pixels inside 0m–90m regardless of height
+// so coarse/melted photogrammetry lumps NEVER sit next to the road at street level!
+if (length(vHybridWorldPos.xz - uPlayerPos.xz) < uHideRadius) discard;`
+        )
+        .replace(
+          '#include <dithering_fragment>',
+          `if (uNightFactor > 0.02) {
+  // Synthesize crisp Hong Kong skyscraper night window bands on distant aerial skyline towers (> 90m)
+  float wy = max(0.0, vHybridWorldPos.y);
+  float floorIdx = floor(wy / 3.2);
+  float floorFrac = fract(wy / 3.2);
+  float colCoord = (vHybridWorldPos.x + vHybridWorldPos.z) * 0.42;
+  float colIdx = floor(colCoord);
+  float colFrac = fract(colCoord);
+  float winMask = step(0.24, floorFrac) * step(floorFrac, 0.78) * step(0.18, colFrac) * step(colFrac, 0.82);
+  float rnd = hkHash21(vec2(colIdx, floorIdx));
+  float towerLit = step(0.46, rnd) * step(6.5, wy);
+  vec3 winCol = rnd > 0.88
+    ? vec3(0.76, 0.88, 1.0)
+    : vec3(1.0, 0.88, 0.66);
+  float luma = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));
+  float facadeGate = smoothstep(0.05, 0.24, luma) * (1.0 - smoothstep(0.72, 0.96, luma));
+  float crownBand = smoothstep(125.0, 195.0, wy) * (0.18 + 0.16 * sin(wy * 0.18));
+  vec3 nightAdd =
+    winCol * winMask * towerLit * facadeGate * 0.50 +
+    vec3(0.32, 0.46, 0.64) * crownBand * 0.18;
+  gl_FragColor.rgb += nightAdd * uNightFactor;
+}
+#include <dithering_fragment>`
+        );
+    };
+
+    if (origMat && origMat !== mat) {
+      origMat.dispose();
+    }
+    return { mat, map };
+  }
+
   private mountTileset(mode: 'buildings' | 'photomesh'): void {
     if (this.disposed || !this.renderer || !this.camera || !this.ktx2Loader) return;
 
     this.failedReason = null;
     this.loadErrorCount = 0;
+    this.loadedRecords.clear();
+    this.loadedModelCount = 0;
+    this.nearFineCount = 0;
     const rootUrl = mode === 'photomesh' ? LANDSD_F2_PHOTOMESH_URL : LANDSD_3DSD_BUILDING_URL;
     const tiles = new TilesRenderer(rootUrl);
+
+    // Keep tileset group hidden until distance + LOD quality gating confirms fine tiles are ready
+    tiles.group.visible = false;
 
     // 1. Append HKSAR LandsD open API key to every root tileset, child JSON, and .b3dm tile request
     tiles.registerPlugin({
@@ -260,7 +461,15 @@ export class HK3DTilesStreamer {
       },
     } as never);
 
-    // 2. Register KTX2Loader + implicit KTX2 plugin (for F2 photomesh tiles whose images use mimeType="image/ktx2" without KHR_texture_basisu)
+    // 2. Smooth LOD cross-fading to eliminate popping & floating triangle shards
+    tiles.registerPlugin(
+      new TilesFadePlugin({
+        fadeDuration: 260,
+        maximumFadeOutTiles: 48,
+      }) as never
+    );
+
+    // 3. Register KTX2Loader + implicit KTX2 plugin (for F2 photomesh tiles whose images use mimeType="image/ktx2" without KHR_texture_basisu)
     const ktx2 = this.ktx2Loader;
     const implicitKtx2Plugin = (parser: unknown) => {
       const p = parser as {
@@ -299,13 +508,13 @@ export class HK3DTilesStreamer {
       } as never)
     );
 
-    // 3. Exact ECEF -> HK1980 game transform verified on Central Tile_+231_+105_L16_00.b3dm (street level = +4.32m WGS84)
+    // 4. Exact ECEF -> HK1980 game transform (F2 photomesh street level = +4.32m; 3D-BIT00 = +1.9m)
     const groundOffsetY = mode === 'photomesh' ? 4.32 : 1.9;
     tiles.group.matrixAutoUpdate = false;
     tiles.group.matrix.copy(buildEcefToGameMatrix(groundOffsetY));
     tiles.group.updateMatrixWorld(true);
 
-    // 4. Listen for network / API key / CORS failures so UI never hangs indefinitely
+    // 5. Listen for network / API key / CORS failures so UI never hangs indefinitely
     tiles.addEventListener('load-error', (evt: { url?: string; error?: unknown }) => {
       if (this.disposed || this.tiles !== tiles) return;
       this.loadErrorCount++;
@@ -324,43 +533,86 @@ export class HK3DTilesStreamer {
       }
     }, 10000);
 
-    // 5. Material sharpness (anisotropic filtering + crisp mipmaps) & atmospheric fog tuning
+    // 6. Process loaded tiles with strict texture-decode verification & 0m-90m near-zone discard
     const maxAniso = Math.min(8, this.renderer.capabilities.getMaxAnisotropy());
-    tiles.addEventListener('load-model', (evt: { scene: THREE.Object3D }) => {
-      if (this.disposed || this.tiles !== tiles) return;
-      evt.scene.traverse((obj) => {
-        if ((obj as THREE.Mesh).isMesh) {
-          const mesh = obj as THREE.Mesh;
-          mesh.castShadow = false;
-          mesh.receiveShadow = mode === 'buildings';
-          const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
-          for (const mat of mats) {
-            if (!mat) continue;
-            if ('fog' in mat) (mat as THREE.MeshStandardMaterial).fog = true;
-            if ('map' in mat && (mat as THREE.MeshBasicMaterial).map) {
-              const map = (mat as THREE.MeshBasicMaterial).map!;
-              map.anisotropy = maxAniso;
-              map.magFilter = THREE.LinearFilter;
-              map.needsUpdate = true;
-            }
-            if ('color' in mat && mode === 'photomesh') {
-              (mat as THREE.MeshBasicMaterial).color.copy(this.tintColor);
-            }
-            if ((mat as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
-              const std = mat as THREE.MeshStandardMaterial;
-              std.roughness = Math.max(std.roughness ?? 0.8, 0.72);
-              std.metalness = Math.min(std.metalness ?? 0.1, 0.18);
-              std.envMapIntensity = 0.35;
+    tiles.addEventListener(
+      'load-model',
+      (evt: {
+        scene: THREE.Object3D;
+        tile?: { geometricError?: number; children?: unknown[] };
+      }) => {
+        if (this.disposed || this.tiles !== tiles) return;
+        const pendingMeshes: Array<{ mesh: THREE.Mesh; maps: THREE.Texture[] }> = [];
+        let allDecoded = true;
+
+        evt.scene.traverse((obj) => {
+          if ((obj as THREE.Mesh).isMesh) {
+            const mesh = obj as THREE.Mesh;
+            mesh.castShadow = false;
+            mesh.receiveShadow = mode === 'buildings';
+            const hasVCol = Boolean(mesh.geometry?.getAttribute('color'));
+
+            if (mode === 'photomesh') {
+              const origList = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+              const converted = origList.map((m) => this.convertPhotomeshMaterial(m, hasVCol, maxAniso));
+              mesh.material = Array.isArray(mesh.material)
+                ? converted.map((c) => c.mat)
+                : converted[0].mat;
+
+              const maps = converted.map((c) => c.map).filter((t): t is THREE.Texture => t !== null);
+              const missingTexture = maps.length === 0 && !hasVCol;
+              const hasUndecoded = maps.some((t) => !isTextureDecoded(t));
+              if (missingTexture || hasUndecoded) {
+                // Never show untextured or half-decoded photomesh blobs!
+                mesh.visible = false;
+                allDecoded = false;
+                if (maps.length > 0) {
+                  pendingMeshes.push({ mesh, maps });
+                }
+              }
+            } else {
+              // 3D-BIT00 / 3DSD architectural models (mid/far skyline > 90m only)
+              const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+              for (const mat of mats) {
+                if (!mat) continue;
+                if ('fog' in mat) (mat as THREE.MeshStandardMaterial).fog = true;
+                if ((mat as THREE.MeshStandardMaterial).isMeshStandardMaterial) {
+                  const std = mat as THREE.MeshStandardMaterial;
+                  std.color.set('#e5ebf3');
+                  std.roughness = 0.68;
+                  std.metalness = 0.12;
+                  std.envMapIntensity = 0.65;
+                }
+                this.injectStrictNearDiscard(mat, 'hk-hybrid-3dbit00-skyline-v1');
+              }
             }
           }
-        }
-      });
+        });
 
-      this.loadedModelCount++;
-      this.clearConnectTimeout();
-      if (!this.liveReported) {
-        this.reportLive(true);
+        const tileRef = evt.tile;
+        const geometricError =
+          typeof tileRef?.geometricError === 'number' ? tileRef.geometricError : Infinity;
+        const isLeaf = !tileRef?.children || tileRef.children.length === 0;
+
+        this.loadedRecords.set(evt.scene, {
+          scene: evt.scene,
+          geometricError,
+          isLeaf,
+          decoded: allDecoded,
+          hasCenter: false,
+          center: new THREE.Vector3(),
+          pendingMeshes,
+        });
+        this.loadedModelCount = this.loadedRecords.size;
+        this.clearConnectTimeout();
+        // Do NOT flip liveReported here on raw tile count; distance + LOD quality gating runs in update().
       }
+    );
+
+    tiles.addEventListener('dispose-model', (evt: { scene: THREE.Object3D }) => {
+      if (this.disposed || this.tiles !== tiles) return;
+      this.loadedRecords.delete(evt.scene);
+      this.loadedModelCount = this.loadedRecords.size;
     });
 
     this.applyQualityBudgets(tiles, this.quality);
@@ -371,6 +623,62 @@ export class HK3DTilesStreamer {
     this.tiles = tiles;
   }
 
+  private evaluateLoadedTilesQuality(playerX: number, playerZ: number): void {
+    const inputs: HK3DTilesTileQualityInput[] = [];
+    for (const rec of this.loadedRecords.values()) {
+      // Check if previously undecoded photomesh textures have finished decoding
+      if (!rec.decoded && rec.pendingMeshes.length > 0) {
+        let nowReady = true;
+        for (const item of rec.pendingMeshes) {
+          if (item.maps.every((t) => isTextureDecoded(t))) {
+            item.mesh.visible = true;
+          } else {
+            nowReady = false;
+          }
+        }
+        if (nowReady) {
+          rec.decoded = true;
+          rec.pendingMeshes.length = 0;
+        }
+      }
+
+      // Compute world-space center lazily once scene is parented under ECEF->HK1980 tiles.group
+      if (!rec.hasCenter && rec.scene.parent) {
+        rec.scene.updateWorldMatrix(true, true);
+        this.tmpBox.setFromObject(rec.scene);
+        if (!this.tmpBox.isEmpty()) {
+          this.tmpBox.getCenter(rec.center);
+          rec.hasCenter = true;
+        }
+      }
+
+      const distXZ = rec.hasCenter
+        ? Math.hypot(rec.center.x - playerX, rec.center.z - playerZ)
+        : Infinity;
+
+      inputs.push({
+        distXZ,
+        geometricError: rec.geometricError,
+        isLeaf: rec.isLeaf,
+        texturesDecoded: rec.decoded,
+      });
+    }
+
+    const res = evaluateHK3DTilesQuality(
+      inputs,
+      HK3DTilesStreamer.NEAR_FINE_CHECK_RADIUS,
+      HK3DTilesStreamer.MAX_FINE_GEOMETRIC_ERROR
+    );
+    this.nearFineCount = res.nearFineCount;
+
+    if (res.skylineReady !== this.liveReported) {
+      if (this.tiles) {
+        this.tiles.group.visible = res.skylineReady;
+      }
+      this.reportLive(res.skylineReady);
+    }
+  }
+
   private unmountTileset(): void {
     this.clearConnectTimeout();
     if (this.tiles) {
@@ -378,8 +686,9 @@ export class HK3DTilesStreamer {
       this.tiles.dispose();
       this.tiles = null;
     }
+    this.loadedRecords.clear();
     this.loadedModelCount = 0;
-    this.lastGroundSampleY = null;
+    this.nearFineCount = 0;
   }
 
   private reportLive(live: boolean): void {
@@ -389,12 +698,19 @@ export class HK3DTilesStreamer {
 
   /**
    * Called once per frame while in the HK/Macau region.
-   * Automatically pauses/hides when crossing HZMB into Macau (x < -31000).
+   * Updates hybrid shader player origin, evaluates LOD quality gating, and pauses/hides in Macau (x < -31000).
    */
-  update(playerX: number, camera: THREE.Camera, renderer: THREE.WebGLRenderer): void {
+  update(
+    playerX: number,
+    camera: THREE.Camera,
+    renderer: THREE.WebGLRenderer,
+    playerY = 0,
+    playerZ = 0
+  ): void {
     if (this.disposed) return;
     this.camera = camera;
     this.renderer = renderer;
+    this.hybridUniforms.uPlayerPos.value.set(playerX, playerY, playerZ);
 
     const inHongKong = playerX > -31000;
     this.root.visible = inHongKong && this.mode !== 'off';
@@ -403,6 +719,12 @@ export class HK3DTilesStreamer {
     this.tiles.setCamera(camera);
     this.tiles.setResolutionFromRenderer(camera, renderer);
     this.tiles.update();
+
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (now - this.lastGateEvalTime >= 220) {
+      this.lastGateEvalTime = now;
+      this.evaluateLoadedTilesQuality(playerX, playerZ);
+    }
   }
 
   dispose(): void {

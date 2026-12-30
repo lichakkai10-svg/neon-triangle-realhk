@@ -133,6 +133,70 @@ export const MISSION_CATALOG: MissionSlotSpec[] = [
     ],
     timeLimitSec: 90,
   },
+  {
+    id: 'hk_central_delivery',
+    code: '街頭速遞',
+    titleZh: '中環 → 灣仔會展深夜急件速遞',
+    protagonist: 'any',
+    regionId: 'hk-macau',
+    entryCondition: '於街頭任務板隨時接單（中環即時起步）',
+    locationZh: '中環干諾道中 → 金鐘夏慤道 → 灣仔會展海濱',
+    allowedVerbs: ['夜狼 R34 疾走', '靠左行駛', '極速送貨'],
+    winCondition: '限時內沿夏慤道將密件送達金鐘及灣仔會展接頭人',
+    failCondition: '超時或掛咗',
+    rewardCurrency: 'HKD',
+    rewardAmount: 1800,
+    secondApproachZh: '開啟阿傑【極速專注】高速切線避開灣仔車流',
+    startPos: { x: 242, y: 0, z: 29 },
+    waypoints: [
+      { x: 640, y: 0, z: 58, labelZh: '沿夏慤道全速駛往金鐘海濱交收點', radius: 34 },
+      { x: 1220, y: 0, z: -165, labelZh: '將急件送抵灣仔會展海濱完成收錢！', radius: 42 },
+    ],
+    timeLimitSec: 120,
+  },
+  {
+    id: 'hk_harbour_sprint',
+    code: '霓虹飆車',
+    titleZh: '維港雨夜極速衝線（中環 → 銅鑼灣）',
+    protagonist: 'any',
+    regionId: 'hk-macau',
+    entryCondition: '於街頭任務板挑戰雨夜飆車',
+    locationZh: '中環干諾道 → 灣仔告士打道 → 銅鑼灣海濱',
+    allowedVerbs: ['NOS 氮氣衝刺', '濕地手煞甩尾', '甩開警車'],
+    winCondition: '在微雨濕滑路面上限時衝過全部檢查點',
+    failCondition: '超時或被拉',
+    rewardCurrency: 'HKD',
+    rewardAmount: 2600,
+    secondApproachZh: '入中環車房補滿 NOS 後開【極速專注】過彎零失控',
+    startPos: { x: 242, y: 0, z: 29 },
+    waypoints: [
+      { x: 1020, y: 0, z: 95, labelZh: '檢查點 1：高速掠過灣仔告士打道！', radius: 44 },
+      { x: 1820, y: 0, z: 120, labelZh: '檢查點 2：衝入軒尼詩道霓虹直路！', radius: 48 },
+      { x: 2650, y: 0, z: 90, labelZh: '終點：銅鑼灣霓虹商圈全速衝線！', radius: 52 },
+    ],
+    timeLimitSec: 130,
+    wantedTrigger: 1,
+  },
+  {
+    id: 'hk_mk_intercept',
+    code: '街頭追截',
+    titleZh: '旺角霓虹暗巷截擊收數黨',
+    protagonist: 'any',
+    regionId: 'hk-macau',
+    entryCondition: '於街頭任務板接取旺角清場懸賞',
+    locationZh: '旺角道霓虹街區',
+    allowedVerbs: ['港鐵快傳或駕車趕赴', '消音 USP / 折凳清場'],
+    winCondition: '擊倒旺角道 3 名收數打手奪回現金袋',
+    failCondition: '超時或掛咗',
+    rewardCurrency: 'HKD',
+    rewardAmount: 2800,
+    secondApproachZh: '用消音手槍暗殺零通緝，或搭港鐵直抵旺角站開打',
+    startPos: { x: 1185, y: 0, z: -4337 },
+    waypoints: [
+      { x: 1192, y: 0, z: -4352, labelZh: '清除旺角道 3 名收數打手奪回現金！', radius: 34 },
+    ],
+    timeLimitSec: 180,
+  },
 ];
 
 export interface ActiveMissionRuntime {
@@ -176,7 +240,13 @@ export class MissionEngine {
     if (!spec) return null;
     const step = Math.max(0, Math.min(spec.waypoints.length - 1, resumeStep));
     const killsRequired =
-      id === 's1_berth8_prologue' && step === 0 ? 3 : id === 'tw_wentao_range' ? 5 : 0;
+      id === 's1_berth8_prologue' && step === 0
+        ? 3
+        : id === 'tw_wentao_range'
+          ? 5
+          : id === 'hk_mk_intercept'
+            ? 3
+            : 0;
 
     this.active = {
       spec,

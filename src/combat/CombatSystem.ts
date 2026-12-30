@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import type { WeaponId } from '../core/types';
+import { AssetRegistry } from '../assets/AssetRegistry';
 
 export interface WeaponSpec {
   id: WeaponId;
@@ -109,12 +110,14 @@ export interface FireResult {
  */
 export class CombatSystem {
   private scene: THREE.Scene;
+  private assets?: AssetRegistry;
   private hostiles: HostileEntity[] = [];
   private tracers: Array<{ line: THREE.Line; ttl: number }> = [];
   private cooldown = 0;
 
-  constructor(scene: THREE.Scene) {
+  constructor(scene: THREE.Scene, assets?: AssetRegistry) {
     this.scene = scene;
+    this.assets = assets;
   }
 
   static rollLoot(rng: () => number = Math.random): LootDrop {
@@ -137,19 +140,19 @@ export class CombatSystem {
     }>
   ): void {
     this.clearHostiles();
-    for (const e of entries) {
+    entries.forEach((e, idx) => {
       const grp = new THREE.Group();
       const bodyMat = new THREE.MeshStandardMaterial({
         color: e.isTargetDummy ? '#e63946' : e.isMeleeOnly ? '#7c2d12' : '#262b33',
         roughness: 0.6,
       });
-      const body = new THREE.Mesh(new THREE.BoxGeometry(0.5, 1.3, 0.3), bodyMat);
-      body.position.y = 0.85;
+      const body = new THREE.Mesh(new THREE.CapsuleGeometry(0.22, 0.72, 4, 8), bodyMat);
+      body.position.y = 0.96;
       body.castShadow = true;
       grp.add(body);
 
       const head = new THREE.Mesh(
-        new THREE.BoxGeometry(0.26, 0.26, 0.26),
+        new THREE.SphereGeometry(0.145, 10, 10),
         new THREE.MeshStandardMaterial({
           color: e.isTargetDummy ? '#ffd166' : '#d8ad88',
           emissive: e.isTargetDummy ? '#ff9f1c' : '#000000',
@@ -158,6 +161,11 @@ export class CombatSystem {
       );
       head.position.y = 1.65;
       grp.add(head);
+
+      if (!e.isTargetDummy && this.assets) {
+        const assetId = idx % 2 === 0 ? 'protagonist_fai' : 'protagonist_wentao';
+        this.assets.attachGLBTo(assetId, grp);
+      }
 
       grp.position.set(e.x, e.y, e.z);
       this.scene.add(grp);
@@ -177,18 +185,13 @@ export class CombatSystem {
         looted: false,
         mesh: grp,
       });
-    }
+    });
   }
 
   clearHostiles(): void {
     for (const h of this.hostiles) {
       this.scene.remove(h.mesh);
-      h.mesh.traverse((o) => {
-        if (o instanceof THREE.Mesh) {
-          o.geometry.dispose();
-          (o.material as THREE.Material).dispose();
-        }
-      });
+      AssetRegistry.disposeObject3D(h.mesh);
     }
     this.hostiles = [];
   }

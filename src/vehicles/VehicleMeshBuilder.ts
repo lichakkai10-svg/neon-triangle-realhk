@@ -401,32 +401,46 @@ export function buildVehicleMesh(spec: VehicleSpec, colorOverride?: string): Bui
       };
 
       underglowMat = new THREE.MeshBasicMaterial({
-        map: createRadialLightTex('rgba(25, 226, 255, 0.55)', 'rgba(25, 226, 255, 0.16)'),
+        map: createRadialLightTex('rgba(25, 210, 245, 0.34)', 'rgba(25, 210, 245, 0.08)'),
         transparent: true,
-        opacity: 0.72,
+        opacity: 0.36,
         side: THREE.DoubleSide,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       });
-      const glowPlane = new THREE.Mesh(new THREE.PlaneGeometry(W * 1.45, L * 1.18), underglowMat);
+      const glowPlane = new THREE.Mesh(new THREE.PlaneGeometry(W * 1.15, L * 1.02), underglowMat);
       glowPlane.rotation.x = -Math.PI / 2;
-      glowPlane.position.set(0, 0.08, 0);
+      glowPlane.position.set(0, 0.07, 0);
       glowPlane.userData.keepWithGLB = true;
       bodyGroup.add(glowPlane);
 
       const beamMat = new THREE.MeshBasicMaterial({
-        map: createRadialLightTex('rgba(245, 250, 255, 0.42)', 'rgba(210, 235, 255, 0.12)'),
+        map: createRadialLightTex('rgba(240, 248, 255, 0.32)', 'rgba(210, 232, 255, 0.08)'),
         transparent: true,
-        opacity: 0.55,
+        opacity: 0.38,
         side: THREE.DoubleSide,
         depthWrite: false,
         blending: THREE.AdditiveBlending,
       });
-      headlightCone = new THREE.Mesh(new THREE.PlaneGeometry(4.6, 13.5), beamMat);
+      headlightCone = new THREE.Mesh(new THREE.PlaneGeometry(3.6, 11.5), beamMat);
       headlightCone.rotation.x = -Math.PI / 2;
-      headlightCone.position.set(0, 0.13, halfL + 6.4);
+      headlightCone.position.set(0, 0.11, halfL + 5.6);
       headlightCone.userData.keepWithGLB = true;
       bodyGroup.add(headlightCone);
+
+      const tailReflectMat = new THREE.MeshBasicMaterial({
+        map: createRadialLightTex('rgba(255, 36, 68, 0.32)', 'rgba(255, 18, 52, 0.07)'),
+        transparent: true,
+        opacity: 0.34,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending,
+      });
+      const tailReflect = new THREE.Mesh(new THREE.PlaneGeometry(2.3, 3.2), tailReflectMat);
+      tailReflect.rotation.x = -Math.PI / 2;
+      tailReflect.position.set(0, 0.09, -halfL - 1.45);
+      tailReflect.userData.keepWithGLB = true;
+      bodyGroup.add(tailReflect);
     } else {
       // Standard sleek LED taillights
       for (const sx of [-W * 0.34, W * 0.34]) {
@@ -488,10 +502,12 @@ export function buildVehicleMesh(spec: VehicleSpec, colorOverride?: string): Bui
       wheelGroup.add(new THREE.Mesh(tireGeo, tireMat));
       wheelGroup.add(new THREE.Mesh(rimGeo, chromeMat));
       pivot.add(wheelGroup);
-      // Static red brake caliper visible inside rim!
-      const cal = new THREE.Mesh(caliperGeo, caliperMat);
-      cal.position.set(wx > 0 ? 0.04 : -0.04, 0.04, -wheelRadius * 0.32);
-      pivot.add(cal);
+      // Static red brake caliper visible inside rim on sports cars only (saves 4 DC per traffic car)
+      if (isSports) {
+        const cal = new THREE.Mesh(caliperGeo, caliperMat);
+        cal.position.set(wx > 0 ? 0.04 : -0.04, 0.04, -wheelRadius * 0.32);
+        pivot.add(cal);
+      }
 
       root.add(pivot);
       wheels.push(wheelGroup);

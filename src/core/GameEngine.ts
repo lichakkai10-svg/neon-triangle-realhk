@@ -2,7 +2,10 @@ import * as THREE from 'three';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/examples/jsm/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/examples/jsm/postprocessing/UnrealBloomPass.js';
+import { ShaderPass } from 'three/examples/jsm/postprocessing/ShaderPass.js';
 import { OutputPass } from 'three/examples/jsm/postprocessing/OutputPass.js';
+import { Reflector } from 'three/examples/jsm/objects/Reflector.js';
+import { HKFilmGradeShader, HKWetRoadReflectorShader } from '../rendering/HKFilmGradeShader';
 import type {
   CameraMode,
   InteractiveZone,
@@ -85,9 +88,28 @@ export class GameEngine {
   private activeFightClub = false;
   private composer: EffectComposer | null = null;
   private bloomPass: UnrealBloomPass | null = null;
+  private filmGradePass: ShaderPass | null = null;
+  private roadReflector: Reflector | null = null;
   private lastSceneDrawCalls = 0;
   private minimapTimer = 0;
   private interiorAnchorPos: { x: number; z: number } | null = null;
+  private envKey = '';
+  private envTexture: THREE.Texture | null = null;
+  private smoothedFps = 60;
+  private lastKnownLocationLabel = '中環・干諾道中';
+  private lastNearestPoliceDist = Infinity;
+  private tutorialStep: number | null = null;
+  private tutorialMoveAccum = 0;
+  private photoSpotsFound = new Set<string>();
+  private isLoadingTransition = false;
+  private lastLoadWaitMs = 0;
+
+  private static readonly TUTORIAL_STEPS = [
+    '第 1 步（上車）：按 F 或點右邊「上落車」登上旁邊嘅夜狼 R34！',
+    '第 2 步（駕駛）：用 WASD 或左下虛擬搖桿兜一圈，感受雨夜濕地操控！',
+    '第 3 步（切換主角）：按 1/2/3 或點左下雷達／主角頁籤切換三地主角！',
+    '第 4 步（開電台／任務）：按 R（或點右下電台）換歌，或點右上「任務／打卡」開工！',
+  ] as const;
 
   constructor(canvas: HTMLCanvasElement) {
     this.canvas = canvas;
@@ -102,7 +124,8 @@ export class GameEngine {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.18;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
-    this.renderer.shadowMap.enabled = true;
+    const shadowsEnabled = this.saveState.quality !== 'low';
+    this.renderer.shadowMap.enabled = shadowsEnabled;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.applyRendererSize();
 
@@ -111,21 +134,8 @@ export class GameEngine {
     this.assets = new AssetRegistry();
     void this.assets.init();
 
-    // 2. Build realistic Hong Kong dusk/night PMREM sky environment map (zero screaming pink/cyan walls!)
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    const envScene = new THREE.Scene();
-    envScene.background = new THREE.Color('#283446');
-    const addStrip = (x: number, y: number, z: number, sx: number, sy: number, sz: number, col: string) => {
-      const m = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), new THREE.MeshBasicMaterial({ color: col }));
-      m.position.set(x, y, z);
-      envScene.add(m);
-    };
-    addStrip(0, 16, 0, 32, 2, 32, '#8fa8c8'); // Soft overcast/dusk sky dome zenith
-    addStrip(20, 4, 0, 2, 10, 28, '#5a6e88'); // Cool harbour mist reflection
-    addStrip(-20, 5, 0, 2, 10, 28, '#c29b78'); // Subtle warm western dusk horizon
-    addStrip(0, -10, 0, 34, 2, 34, '#242b34'); // Ground asphalt bounce
-    this.scene.environment = pmrem.fromScene(envScene, 0.06).texture;
-    pmrem.dispose();
+    // 2. Build dynamic sky/weather PMREM environment map matching current time-of-day & weather
+    this.syncDynamicEnvironmentMap(this.saveState.weather, this.saveState.timeOfDay >= 6.5 && this.saveState.timeOfDay <= 18 ? 0 : 1);
 
     // 3. Instantiate Core Subsystems
     this.collisions = new CollisionWorld();
@@ -143,7 +153,7 @@ export class GameEngine {
     this.input = new InputManager(canvas);
     this.input.setTouchOverride(this.saveState.touchEnabledOverride);
 
-    // 3b. HDR Post-Processing Composer (UnrealBloomPass for cinematic neon, R34 taillights & wet glints)
+    // 3b. HDR Post-Processing Composer (Selective Bloom + Hong Kong Neo-Noir Film Color Grading)
     this.composer = new EffectComposer(this.renderer);
     const renderPass = new RenderPass(this.scene, this.cameraCtrl.camera);
     const origRenderPass = renderPass.render.bind(renderPass);
@@ -154,18 +164,45 @@ export class GameEngine {
     this.composer.addPass(renderPass);
     this.bloomPass = new UnrealBloomPass(
       new THREE.Vector2(Math.max(1, Math.floor(window.innerWidth * 0.5)), Math.max(1, Math.floor(window.innerHeight * 0.5))),
-      0.42,
-      0.55,
-      0.88
+      0.28,
+      0.28,
+      1.05
     );
     this.composer.addPass(this.bloomPass);
+    this.filmGradePass = new ShaderPass(HKFilmGradeShader);
+    this.composer.addPass(this.filmGradePass);
     this.composer.addPass(new OutputPass());
     this.applyRendererSize();
 
+    // 3c. Real-time Planar Mirror Reflection overlay for wet roads (enabled ONLY on 'high' preset during wet weather)
+    const reflGeo = new THREE.PlaneGeometry(180, 180);
+    const refl = new Reflector(reflGeo, {
+      clipBias: 0.004,
+      textureWidth: 320,
+      textureHeight: 320,
+      color: 0xd8e6f8,
+      multisample: 0,
+      shader: HKWetRoadReflectorShader,
+    });
+    refl.rotation.x = -Math.PI / 2;
+    refl.position.set(242, 0.055, 29);
+    const reflMat = refl.material as THREE.ShaderMaterial;
+    reflMat.transparent = true;
+    reflMat.depthWrite = false;
+    reflMat.polygonOffset = true;
+    reflMat.polygonOffsetFactor = -3;
+    reflMat.polygonOffsetUnits = -3;
+    refl.renderOrder = 2;
+    refl.visible = false;
+    this.scene.add(refl);
+    this.roadReflector = refl;
+
     const contactShadowMat = this.textures.createContactShadowMaterial();
     this.vehicles = new VehicleManager(this.scene, this.assets, contactShadowMat);
-    this.peds = new PedestrianSystem(this.scene);
-    this.combat = new CombatSystem(this.scene);
+    this.vehicles.setShadowsEnabled(shadowsEnabled);
+    this.peds = new PedestrianSystem(this.scene, contactShadowMat);
+    this.peds.setShadowsEnabled(shadowsEnabled);
+    this.combat = new CombatSystem(this.scene, this.assets);
     this.wanted = new WantedSystem();
     this.economy = new EconomySystem(this.saveState.wallet);
     this.mtr = new MTRSystem();
@@ -175,6 +212,8 @@ export class GameEngine {
       this.saveState.protagonists,
       this.saveState.activeProtagonist
     );
+    this.photoSpotsFound = new Set(this.saveState.photoSpotsFound ?? []);
+    this.lastKnownLocationLabel = this.saveState.lastLocationLabel || '中環・干諾道中';
 
     // 4. Create 3 Protagonist 1:1 1.8m Visuals + attach Blender SubD .glb models & grounded contact shadows
     this.protagVisuals = {
@@ -182,17 +221,20 @@ export class GameEngine {
       fai: buildProtagonistMesh('fai'),
       wentao: buildProtagonistMesh('wentao'),
     };
-    const charShadowGeo = new THREE.PlaneGeometry(1.15, 1.15).rotateX(-Math.PI / 2);
+    const charShadowGeo = new THREE.PlaneGeometry(1.05, 1.05).rotateX(-Math.PI / 2);
     for (const [id, v] of Object.entries(this.protagVisuals) as Array<[ProtagonistId, ProtagonistVisual]>) {
       const cShadow = new THREE.Mesh(charShadowGeo, contactShadowMat);
-      cShadow.position.set(0, 0.04, 0);
+      cShadow.position.set(0, 0.03, 0);
       cShadow.userData.keepWithGLB = true;
       v.maskMesh.userData.keepWithGLB = true;
       v.root.add(cShadow);
-      this.assets.attachGLBTo(`protagonist_${id}`, v.root);
+      this.assets.attachGLBTo(`protagonist_${id}`, v.root, () => {
+        this.syncProtagonistShadows(this.saveState.quality !== 'low');
+      });
       v.root.visible = false;
       this.scene.add(v.root);
     }
+    this.syncProtagonistShadows(shadowsEnabled);
 
     // 5. Boot default HK-Macau region so the Cinematic 3D Main Menu renders live Victoria Harbour!
     this.loadRegionForProtagonist(this.protagonists.getActive());
@@ -219,6 +261,23 @@ export class GameEngine {
           }
         },
         onOpenSettings: () => this.openSettings(),
+        onOpenJobs: () => this.openJobsBoard(),
+        onStartJob: (missionId) => this.launchMission(missionId, missionId === 'hk_mk_intercept' || missionId === 'tw_wentao_range'),
+        onCycleRadio: () => {
+          this.hud.showToast(this.audio.cycleRadio(), 2.2);
+          this.advanceTutorialIfStep(3);
+        },
+        onSaveNow: () => {
+          this.persistSave();
+          this.hud.showToast(`💾 已存檔（${this.protagonists.getActive().nameZh} · ${this.lastKnownLocationLabel}）`, 3.2);
+        },
+        onReplayTutorial: () => {
+          this.saveState.tutorialCompleted = false;
+          this.startTutorial();
+        },
+        onTutorialSkip: () => {
+          this.completeTutorial(true);
+        },
         onCloseModal: () => {},
         onSelectMTRStation: (id) => this.travelMTR(id),
         onMTRTunnelEscape: () => this.escapeViaMTRTunnel(),
@@ -236,8 +295,8 @@ export class GameEngine {
           if (reg instanceof HKMacauRegion) {
             reg.set3DTilesMode(mode);
             const labels = {
-              off: '實景相片貼圖＋211 幢政府實景大廈（預設全彩模式）',
-              photomesh: '全港 Open3Dhk 傾斜航拍實景 3D Tiles（連山坡樹木天台）',
+              off: '實景相片貼圖＋211 幢政府實景大廈（離線快載模式）',
+              photomesh: '全港 Open3Dhk 傾斜航拍實景 3D Tiles（混合街頭＋夜景天際線）',
               buildings: '全港 3D-BIT00 純白結構模型（地政總署 3DSD）',
             } as const;
             this.hud.showToast(`已切換：${labels[mode]}`, 3.5);
@@ -265,7 +324,12 @@ export class GameEngine {
         onAcceptCall: () => this.handlePhoneCall(true),
         onRejectCall: () => this.handlePhoneCall(false),
       },
-      SaveSystem.hasSave()
+      {
+        hasSave: SaveSystem.hasSave(),
+        saveSummary: SaveSystem.getSummary(),
+        initialWeather: this.saveState.weather,
+        initialQuality: this.saveState.quality,
+      }
     );
 
     window.addEventListener('resize', () => this.applyRendererSize());
@@ -274,6 +338,9 @@ export class GameEngine {
 
     // Expose read-only diagnostics on window for automated verification
     (window as unknown as Record<string, unknown>).__NEON_TRIANGLE__ = this;
+
+    // Preload initial Central HK buildings & assets behind the Neon Triangle Loading Screen
+    void this.bootInitialScene();
   }
 
   private applyRendererSize(): void {
@@ -290,6 +357,60 @@ export class GameEngine {
     this.cameraCtrl?.resize(window.innerWidth / Math.max(1, window.innerHeight));
   }
 
+  private syncDynamicEnvironmentMap(weather: WeatherMode, nightFactor: number): void {
+    const key =
+      weather === 'typhoon_t8'
+        ? 'typhoon'
+        : weather === 'rain_night' || nightFactor > 0.72
+          ? 'night'
+          : nightFactor > 0.25
+            ? 'dusk'
+            : 'day';
+    if (key === this.envKey) return;
+    this.envKey = key;
+
+    const pmrem = new THREE.PMREMGenerator(this.renderer);
+    const envScene = new THREE.Scene();
+    const addStrip = (x: number, y: number, z: number, sx: number, sy: number, sz: number, col: string) => {
+      const m = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), new THREE.MeshBasicMaterial({ color: col }));
+      m.position.set(x, y, z);
+      envScene.add(m);
+    };
+
+    if (key === 'day') {
+      envScene.background = new THREE.Color('#78b8f0');
+      addStrip(0, 16, 0, 34, 2, 34, '#4c94e8');
+      addStrip(20, 5, 0, 2, 12, 30, '#cfe8ff');
+      addStrip(-20, 5, 0, 2, 12, 30, '#dff0ff');
+      addStrip(0, -10, 0, 34, 2, 34, '#4c5664');
+    } else if (key === 'dusk') {
+      envScene.background = new THREE.Color('#38445c');
+      addStrip(0, 16, 0, 32, 2, 32, '#5a78a8');
+      addStrip(20, 4, 0, 2, 10, 28, '#7a8ca8');
+      addStrip(-20, 5, 0, 2, 10, 28, '#e09a68');
+      addStrip(0, -10, 0, 34, 2, 34, '#242b34');
+    } else if (key === 'night') {
+      envScene.background = new THREE.Color('#0c111b');
+      addStrip(0, 16, 0, 32, 2, 32, '#141e2e');
+      addStrip(20, 4, 0, 2, 8, 28, '#172233');
+      addStrip(-20, 4, 0, 2, 8, 28, '#191f2b');
+      addStrip(0, -10, 0, 34, 2, 34, '#090d14');
+    } else {
+      envScene.background = new THREE.Color('#1e242c');
+      addStrip(0, 16, 0, 32, 2, 32, '#3a4654');
+      addStrip(20, 4, 0, 2, 10, 28, '#4e5b68');
+      addStrip(0, -10, 0, 34, 2, 34, '#181c22');
+    }
+
+    const nextEnv = pmrem.fromScene(envScene, 0.05).texture;
+    pmrem.dispose();
+    if (this.envTexture) {
+      this.envTexture.dispose();
+    }
+    this.envTexture = nextEnv;
+    this.scene.environment = nextEnv;
+  }
+
   private renderSceneFrame(): number {
     if (this.composer && this.saveState.quality !== 'low') {
       this.composer.render();
@@ -302,7 +423,8 @@ export class GameEngine {
   private loadRegionForProtagonist(p: { regionId: 'hk-macau' | 'taiwan'; x: number; z: number }): void {
     const reg = this.regions.loadRegion(p.regionId);
     const q = this.saveState.quality;
-    const streamRad = q === 'low' ? 1 : 2;
+    const qCfg = QUALITY_SETTINGS[q];
+    const streamRad = qCfg.chunkRadius;
     if (reg instanceof HKMacauRegion) {
       reg.setStreamQualityRadius(streamRad, q);
       if (this.saveState.hk3dTilesMode) {
@@ -310,18 +432,18 @@ export class GameEngine {
       }
       reg.init3DTiles(this.renderer, this.cameraCtrl.camera, q);
     } else if (reg instanceof TaiwanRegion) {
-      reg.setStreamQualityRadius(streamRad);
+      reg.setStreamQualityRadius(streamRad, q);
     }
 
-    // Forward WeatherSystem road wetness & building night glow directly into real streamed grids
+    // Forward WeatherSystem road wetness, building night glow & live sky environment map
     this.weather.setEnvironmentTuningListener((roadRoughness, wetReflect, nightFactor) => {
       const cur = this.regions.getActiveRegion();
       if (cur instanceof HKMacauRegion || cur instanceof TaiwanRegion) {
         cur.applyEnvironmentTuning(roadRoughness, wetReflect, nightFactor);
       }
+      this.syncDynamicEnvironmentMap(this.weather.getWeather(), nightFactor);
     });
 
-    const qCfg = QUALITY_SETTINGS[q];
     this.vehicles.populateRegion(
       reg.vehicleSpawns,
       reg.roadNodes,
@@ -329,17 +451,182 @@ export class GameEngine {
       qCfg.maxTraffic,
       reg.id === 'taiwan'
     );
+    this.vehicles.setShadowsEnabled(q !== 'low');
     this.peds.populate(p.x, p.z, qCfg.maxPeds, reg.id === 'hk-macau');
+    this.peds.setShadowsEnabled(q !== 'low');
     this.combat.clearHostiles();
   }
 
+  private async waitRenderedFrames(frameCount: number): Promise<void> {
+    try {
+      this.renderer.compile(this.scene, this.cameraCtrl.camera);
+    } catch {
+      // Safe fallback in headless WebGL contexts
+    }
+    for (let i = 0; i < frameCount; i++) {
+      await new Promise<void>((resolve) => {
+        if (typeof requestAnimationFrame === 'function') {
+          requestAnimationFrame(() => {
+            this.renderSceneFrame();
+            resolve();
+          });
+        } else {
+          this.renderSceneFrame();
+          resolve();
+        }
+      });
+    }
+  }
+
+  private async bootInitialScene(): Promise<void> {
+    this.isLoadingTransition = true;
+    const startedAt = performance.now();
+    const p = this.protagonists.getActive();
+    const isTaiwan = p.regionId === 'taiwan';
+    const isMacau = !isTaiwan && p.x < -28000;
+    const welcome = isTaiwan
+      ? '--- WELCOME TO TAIWAN ---'
+      : isMacau
+        ? '--- WELCOME TO MACAU ---'
+        : '--- WELCOME TO HONG KONG ---';
+    this.hud.showLoadingScreen({
+      welcome,
+      status: '正在初始化 3D 引擎與霓虹雨夜材質…',
+      progress: 0.14,
+    });
+
+    await Promise.race([
+      this.assets.init(),
+      new Promise<void>((resolve) => setTimeout(resolve, 1200)),
+    ]);
+
+    const reg = this.regions.getActiveRegion();
+    const targetX = reg instanceof HKMacauRegion ? 242 : p.x;
+    const targetZ = reg instanceof HKMacauRegion ? 29 : p.z;
+    if (reg instanceof HKMacauRegion || reg instanceof TaiwanRegion) {
+      const preloadRes = await reg.preloadArea(
+        targetX,
+        targetZ,
+        (loaded, total) => {
+          const frac = 0.22 + (loaded / Math.max(1, total)) * 0.68;
+          this.hud.updateLoadingProgress(
+            frac,
+            `正在載入實景建築與街道（${loaded}/${total} 區塊）…`
+          );
+        },
+        6500
+      );
+      if (preloadRes.timedOut) {
+        const diag = reg.getVisualDiagnostics();
+        console.warn(
+          '[NeonTriangle LoadGate] Initial load timeout (6500ms); keeping crisp local buildings visible.',
+          {
+            pendingChunks: preloadRes.pendingChunks,
+            pendingGlbs: preloadRes.pendingGlbs,
+            nearFine3DTiles: diag.tilesNearFine,
+          }
+        );
+        reg.ensureLocalBuildingsFallbackVisible();
+      }
+    }
+
+    this.hud.updateLoadingProgress(0.96, '正在編譯著色器與上傳貼圖至 GPU…');
+    this.cameraCtrl.update(0.016, { x: targetX, y: 18, z: targetZ + 16, yaw: 0, mode: 'menu' });
+    await this.waitRenderedFrames(2);
+    this.lastLoadWaitMs = Math.round(performance.now() - startedAt);
+    this.hud.updateLoadingProgress(1.0, '實景街區已就緒！');
+    this.isLoadingTransition = false;
+    this.hud.hideLoadingScreen();
+  }
+
+  private async preloadAreaWithLoadingScreen(
+    x: number,
+    z: number,
+    regionId: 'hk-macau' | 'taiwan',
+    statusLabel: string,
+    minDisplayMs = 260
+  ): Promise<void> {
+    this.isLoadingTransition = true;
+    const startedAt = performance.now();
+    const isMacau = regionId === 'hk-macau' && x < -28000;
+    const welcome =
+      regionId === 'taiwan'
+        ? '--- WELCOME TO TAIWAN ---'
+        : isMacau
+          ? '--- WELCOME TO MACAU ---'
+          : '--- WELCOME TO HONG KONG ---';
+    this.hud.showLoadingScreen({
+      welcome,
+      status: statusLabel,
+      progress: 0.16,
+    });
+
+    const reg = this.regions.getActiveRegion();
+    if (reg instanceof HKMacauRegion || reg instanceof TaiwanRegion) {
+      const preloadRes = await reg.preloadArea(
+        x,
+        z,
+        (loaded, total) => {
+          const frac = 0.2 + (loaded / Math.max(1, total)) * 0.7;
+          this.hud.updateLoadingProgress(
+            frac,
+            `${statusLabel}（${loaded}/${total} 區塊）`
+          );
+        },
+        6500
+      );
+      if (preloadRes.timedOut) {
+        const diag = reg.getVisualDiagnostics();
+        console.warn(
+          '[NeonTriangle LoadGate] Transition load timeout (6500ms); keeping crisp local buildings visible.',
+          {
+            pendingChunks: preloadRes.pendingChunks,
+            pendingGlbs: preloadRes.pendingGlbs,
+            nearFine3DTiles: diag.tilesNearFine,
+          }
+        );
+        reg.ensureLocalBuildingsFallbackVisible();
+      }
+    }
+
+    this.hud.updateLoadingProgress(0.95, '正在編譯著色器並預渲染街頭畫面…');
+    const p = this.protagonists.getActive();
+    this.cameraCtrl.snapTo({ x, y: p.y, z, yaw: p.yaw, mode: this.activeVehicle ? 'driving' : 'onFoot' });
+    await this.waitRenderedFrames(2);
+    const elapsed = performance.now() - startedAt;
+    if (elapsed < minDisplayMs) {
+      await new Promise<void>((resolve) => setTimeout(resolve, minDisplayMs - elapsed));
+    }
+    this.lastLoadWaitMs = Math.round(performance.now() - startedAt);
+    this.hud.updateLoadingProgress(1.0, '實景建築已就緒，正在進入街頭…');
+    this.isLoadingTransition = false;
+    this.hud.hideLoadingScreen();
+  }
+
   private beginPlay(startPrologue: boolean, resumeSaved: boolean): void {
+    if (this.isLoadingTransition) return;
+    void this.beginPlayAsync(startPrologue, resumeSaved);
+  }
+
+  private async beginPlayAsync(startPrologue: boolean, resumeSaved: boolean): Promise<void> {
     this.audio.unlock();
     this.inMenu = false;
     this.hud.hideMenuAndShowHUD();
 
     if (!resumeSaved) {
+      const chosenQuality = this.saveState.quality;
+      const chosenWeather = this.weather.getWeather();
+      const chosenTime = this.weather.getTimeOfDay();
+      const chosenTilesMode = this.saveState.hk3dTilesMode;
+      const prevTutorialDone = Boolean(this.saveState.tutorialCompleted);
+
       this.saveState = SaveSystem.createDefault();
+      this.saveState.quality = chosenQuality;
+      this.saveState.weather = chosenWeather;
+      this.saveState.timeOfDay = chosenTime;
+      this.saveState.hk3dTilesMode = chosenTilesMode;
+      this.saveState.tutorialCompleted = prevTutorialDone;
+      this.photoSpotsFound.clear();
       this.protagonists = new ProtagonistSystem(this.saveState.protagonists, 'kit');
       this.economy = new EconomySystem(this.saveState.wallet);
       this.missions = new MissionEngine([]);
@@ -353,9 +640,46 @@ export class GameEngine {
       this.launchMission('s1_berth8_prologue', true);
     } else {
       const p = this.protagonists.getActive();
+      const locLabel = resumeSaved
+        ? `正在載入上次存檔位置（${this.lastKnownLocationLabel}）…`
+        : '正在載入中環微雨夜景實景建築…';
+      await this.preloadAreaWithLoadingScreen(p.x, p.z, p.regionId, locLabel, 280);
       this.cameraCtrl.snapTo({ x: p.x, y: p.y, z: p.z, yaw: p.yaw, mode: 'onFoot' });
-      this.hud.showToast('歡迎來到《霓虹三角》！按 F 上車（旁邊就係夜狼 R34），點左下雷達可切換三主角。', 5.5);
+      if (!this.saveState.tutorialCompleted) {
+        this.startTutorial();
+      } else {
+        this.hud.showToast('歡迎回到《霓虹三角》！按 J（或點右上「任務／打卡」）即刻接街頭委託或影維港打卡！', 5);
+      }
     }
+  }
+
+  private startTutorial(): void {
+    this.tutorialStep = 0;
+    this.tutorialMoveAccum = 0;
+    this.hud.updateTutorial(0, GameEngine.TUTORIAL_STEPS.length, GameEngine.TUTORIAL_STEPS[0]);
+  }
+
+  private advanceTutorialIfStep(expectedStep: number): void {
+    if (this.tutorialStep !== expectedStep) return;
+    this.audio.playChime(760, 0.14);
+    const next = expectedStep + 1;
+    if (next >= GameEngine.TUTORIAL_STEPS.length) {
+      this.completeTutorial(false);
+    } else {
+      this.tutorialStep = next;
+      this.hud.updateTutorial(next, GameEngine.TUTORIAL_STEPS.length, GameEngine.TUTORIAL_STEPS[next]);
+    }
+  }
+
+  private completeTutorial(skipped: boolean): void {
+    this.tutorialStep = null;
+    this.saveState.tutorialCompleted = true;
+    this.hud.updateTutorial(null, GameEngine.TUTORIAL_STEPS.length, '');
+    if (!skipped) {
+      this.audio.playChime(940, 0.22);
+      this.hud.showToast('🎉 新手導引完成！中環海濱旁邊就有第一個粉紅打卡點，隨時按 J 接街頭任務！', 5.5);
+    }
+    this.persistSave();
   }
 
   start(): void {
@@ -375,6 +699,9 @@ export class GameEngine {
 
   private tick(realDt: number): void {
     this.elapsed += realDt;
+    const instFps = Math.min(120, 1 / Math.max(0.004, realDt));
+    this.smoothedFps += (instFps - this.smoothedFps) * 0.12;
+
     const region = this.regions.getActiveRegion();
     const p = this.protagonists.getActive();
 
@@ -382,27 +709,60 @@ export class GameEngine {
     const wNow = this.weather.getWeather();
     const day01 =
       wNow === 'typhoon_t8'
-        ? 0.42
+        ? 0.34
         : wNow === 'rain_night'
-          ? 0.36
+          ? 0.28
           : hNow >= 7 && hNow <= 17.5
             ? 1.0
             : hNow >= 6 && hNow <= 19
               ? 0.72
-              : 0.38;
+              : 0.32;
 
-    // Keep sunlit daylight crisp (minimal milky bloom) while preserving cinematic night glow
+    // Selective Bloom: high luminance threshold (>1.12) so ONLY HDR vehicle lights,
+    // police sirens, streetlights, and sharp neon sign tubes glow—zero building glare
     if (this.bloomPass) {
-      this.bloomPass.strength = day01 > 0.8 ? 0.11 : 0.36;
-      this.bloomPass.threshold = day01 > 0.8 ? 0.96 : 0.86;
-      this.bloomPass.radius = day01 > 0.8 ? 0.22 : 0.45;
+      this.bloomPass.strength = day01 > 0.8 ? 0.06 : 0.26;
+      this.bloomPass.threshold = day01 > 0.8 ? 1.24 : 1.12;
+      this.bloomPass.radius = day01 > 0.8 ? 0.16 : 0.26;
+    }
+
+    // Filmic Hong Kong Neo-Noir Color Grading (cool indigo-teal shadows + warm tungsten highlights + subtle 35mm grain)
+    const isWetWeather = wNow === 'rain_night' || wNow === 'typhoon_t8';
+    if (this.filmGradePass) {
+      const u = this.filmGradePass.uniforms;
+      u.uGradeStrength.value = day01 > 0.8 ? 0.20 : wNow === 'typhoon_t8' ? 0.88 : 0.82;
+      u.uVignette.value = day01 > 0.8 ? 0.08 : wNow === 'typhoon_t8' ? 0.34 : 0.26;
+      u.uGrainAmount.value = day01 > 0.8 ? 0.004 : 0.012;
+      u.uTime.value = this.elapsed;
+    }
+
+    // Real-time Wet-Road Planar Mirror Reflection (active on 'high' preset during wet street-level gameplay)
+    if (this.roadReflector) {
+      const rx = this.inMenu ? 242 : p.x;
+      const rz = this.inMenu ? 29 : p.z;
+      const ry = this.inMenu ? 0 : p.y;
+      const showPlanar =
+        this.saveState.quality === 'high' &&
+        isWetWeather &&
+        !this.interiors.isInside() &&
+        Math.abs(ry) < 2.8;
+      this.roadReflector.visible = showPlanar;
+      if (showPlanar) {
+        const snapX = Math.round(rx / 8) * 8;
+        const snapZ = Math.round(rz / 8) * 8;
+        this.roadReflector.position.set(snapX, 0.055, snapZ);
+        const rm = this.roadReflector.material as THREE.ShaderMaterial;
+        rm.uniforms.uPlayerPos.value.set(rx, 0, rz);
+        rm.uniforms.uTime.value = this.elapsed;
+        rm.uniforms.uStrength.value = wNow === 'typhoon_t8' ? 0.54 : 0.44;
+      }
     }
 
     if (this.inMenu) {
       if (region instanceof HKMacauRegion) {
         region.streamAround(242, 29);
         region.set3DTilesDaylight(day01);
-        region.update3DTiles(242, this.cameraCtrl.camera, this.renderer);
+        region.update3DTiles(242, this.cameraCtrl.camera, this.renderer, 0, 29);
       }
       region.update(realDt, this.elapsed, wNow === 'typhoon_t8');
       this.weather.update(realDt, new THREE.Vector3(242, 25, 29), this.saveState.quality, false);
@@ -411,14 +771,14 @@ export class GameEngine {
       return;
     }
 
-    const modalOpen = this.hud.isModalOpen();
+    const modalOpen = this.hud.isModalOpen() || this.isLoadingTransition;
 
     // Stream real 1:1 open-data spatial chunks ONLY while outdoors (prevents interior (0,3.2) from unloading Kwai Chung!)
     if (!this.interiors.isInside() && !modalOpen) {
       if (region instanceof HKMacauRegion) {
         region.streamAround(p.x, p.z);
         region.set3DTilesDaylight(day01);
-        region.update3DTiles(p.x, this.cameraCtrl.camera, this.renderer);
+        region.update3DTiles(p.x, this.cameraCtrl.camera, this.renderer, p.y, p.z);
       } else if (region instanceof TaiwanRegion) {
         region.streamAround(p.x, p.z);
       }
@@ -509,6 +869,16 @@ export class GameEngine {
         : realStreet.nameEn
       : district.nameEn;
 
+    if (!this.interiors.isInside()) {
+      this.lastKnownLocationLabel = liveDistrictZh;
+    }
+
+    const diag =
+      region instanceof HKMacauRegion || region instanceof TaiwanRegion
+        ? region.getVisualDiagnostics()
+        : { localBldgOn: true, tilesNearFine: 0, tilesTotal: 0, glbLoaded: 0, glbQueued: 0 };
+    const diagLine = `LocalBldg: ${diag.localBldgOn ? 'ON' : 'OFF'} | 3DTiles: ${diag.tilesNearFine}/${diag.tilesTotal} | GLB: ${diag.glbLoaded}/${diag.glbQueued} | LoadWait: ${this.lastLoadWaitMs}ms`;
+
     this.hud.updateHUD(realDt, {
       protag: p,
       wallet: this.economy.wallet,
@@ -519,6 +889,7 @@ export class GameEngine {
       isTaiwan: region.id === 'taiwan',
       weatherLabel: this.weather.getProfile().labelZh,
       timeOfDay: this.weather.getTimeOfDay(),
+      fps: this.smoothedFps,
       drawCalls,
       inVehicle: veh !== null,
       vehicleName: veh ? veh.spec.nameZh : '',
@@ -533,6 +904,10 @@ export class GameEngine {
       mission: activeMission,
       activeCall: this.phone.getActiveCall(),
       aiming: snap.aim && !veh,
+      wantedCoolingDown:
+        this.wanted.getStars() > 0 &&
+        (this.lastNearestPoliceDist > 85 || this.ridingStealthTransit !== null),
+      diagLine,
     });
 
     // Periodic autosave (every 15 seconds)
@@ -771,6 +1146,10 @@ export class GameEngine {
       stars >= 4
     );
 
+    const nearbyRealRoads =
+      region instanceof HKMacauRegion || region instanceof TaiwanRegion
+        ? region.getNearbyRealRoads(p.x, p.z)
+        : undefined;
     const trafficRes = this.vehicles.updateTrafficAndPolice(
       dt,
       new THREE.Vector3(p.x, p.y, p.z),
@@ -779,7 +1158,9 @@ export class GameEngine {
       region.driveSide,
       region.elevation,
       weatherMode,
-      stars
+      stars,
+      nearbyRealRoads,
+      this.collisions
     );
 
     // Check bust condition if on foot and surrounded by police at high wanted
@@ -795,7 +1176,8 @@ export class GameEngine {
       region.elevation,
       weatherMode,
       weatherProf.pedDensity,
-      marineRad
+      marineRad,
+      region instanceof HKMacauRegion ? (px, pz, ry) => region.samplePhotomeshGroundY(px, pz, ry) : undefined
     );
     if (pedRes.marineDetectedPlayer) {
       this.wanted.setMinimumStars(3);
@@ -807,6 +1189,16 @@ export class GameEngine {
     for (const pv of this.vehicles.getPoliceVehicles()) {
       const d = Math.hypot(pv.state.x - p.x, pv.state.z - p.z);
       if (d < nearestPoliceDist) nearestPoliceDist = d;
+    }
+    this.lastNearestPoliceDist = nearestPoliceDist;
+
+    // Tutorial Step 1: confirm player drove or walked >= 14m
+    if (this.tutorialStep === 1) {
+      const spd = this.activeVehicle ? Math.abs(this.activeVehicle.state.speedMs) : Math.hypot(snap.moveX, snap.moveY) * 5.2;
+      this.tutorialMoveAccum += spd * dt;
+      if (this.tutorialMoveAccum >= 14) {
+        this.advanceTutorialIfStep(1);
+      }
     }
 
     const wUp = this.wanted.update(
@@ -910,8 +1302,10 @@ export class GameEngine {
       }
       const nearVeh = this.vehicles.findNearestVehicle(p.x, p.y, p.z, 5.5);
       if (nearVeh) {
-        const stealVerb = nearVeh.role === 'traffic' ? '拉司機搶車' : '上車／登艇';
-        return `[F] ${stealVerb}：${nearVeh.spec.nameZh}`;
+        if (nearVeh.role === 'traffic' || nearVeh.role === 'police') {
+          return `[F] 搶車：${nearVeh.spec.nameZh}`;
+        }
+        return `[F] 上車／登艇：${nearVeh.spec.nameZh}`;
       }
     }
     return null;
@@ -968,6 +1362,10 @@ export class GameEngine {
         break;
       case 'radioCycle':
         this.hud.showToast(this.audio.cycleRadio(), 2.2);
+        this.advanceTutorialIfStep(3);
+        break;
+      case 'openJobs':
+        this.openJobsBoard();
         break;
       case 'stealthLights':
         if (this.activeVehicle) {
@@ -1064,15 +1462,30 @@ export class GameEngine {
       }
     }
 
-    const near = this.vehicles.findNearestVehicle(p.x, p.y, p.z, 6.2);
+    const near = this.vehicles.findNearestVehicle(p.x, p.y, p.z, 5.8);
     if (near) {
       if (near.role === 'traffic' || near.role === 'police') {
-        near.role = 'parked';
-        this.wanted.addHeat(16, { wearingMask: p.wearingMask });
-        this.hud.showToast(`強搶 ${near.spec.nameZh}！警方已接報！`, 3);
+        const wasPolice = near.role === 'police';
+        const { driverX, driverZ } = this.vehicles.hijackVehicle(near, reg.driveSide);
+        this.peds.spawnFleeingDriver(driverX, driverZ, p.x, p.z);
+        const witnessed =
+          wasPolice ||
+          this.lastNearestPoliceDist < 75 ||
+          this.peds.hasWitnessNearby(p.x, p.z, 34);
+        if (witnessed) {
+          this.wanted.setMinimumStars(1);
+          this.wanted.addHeat(wasPolice ? 22 : 14, { wearingMask: p.wearingMask });
+          this.hud.showToast(
+            `🚨 強搶 ${near.spec.nameZh} 被目擊！司機逃走，通緝升至 ${this.wanted.getStars()} 星！`,
+            3.5
+          );
+        } else {
+          this.hud.showToast(`已成功搶奪 ${near.spec.nameZh}（原司機落荒而逃）！`, 3);
+        }
       }
       this.activeVehicle = near;
       this.audio.playChime(440, 0.08);
+      this.advanceTutorialIfStep(0);
     }
   }
 
@@ -1197,6 +1610,28 @@ export class GameEngine {
       case 'fengshui_lion':
         this.hud.showToast('已向石獅潑紅油！如正進行破雀籠陣任務請直衝下一個石獅！', 3);
         break;
+      case 'photo_spot': {
+        this.hud.triggerShutterFlash();
+        this.audio.playShutter();
+        const totalSpots = this.regions
+          .getActiveRegion()
+          .interactiveZones.filter((zone) => zone.kind === 'photo_spot').length;
+        if (!this.photoSpotsFound.has(z.id)) {
+          this.photoSpotsFound.add(z.id);
+          this.economy.addFunds('HKD', 800);
+          this.hud.showToast(
+            `📸 霓虹打卡成功！${z.nameZh.replace('【拍照打卡】', '')}（進度 ${this.photoSpotsFound.size}/${Math.max(totalSpots, 6)} · 獎 HK$800）`,
+            5
+          );
+          this.persistSave();
+        } else {
+          this.hud.showToast(
+            `📸 重溫打卡留念：${z.nameZh.replace('【拍照打卡】', '')}（已收集 ${this.photoSpotsFound.size}/${Math.max(totalSpots, 6)}）`,
+            3.5
+          );
+        }
+        break;
+      }
     }
   }
 
@@ -1380,6 +1815,7 @@ export class GameEngine {
   }
 
   private travelMTR(stationId: string): void {
+    if (this.isLoadingTransition) return;
     if (stationId.startsWith('tw_hsr_')) {
       const cid = stationId.replace('tw_hsr_', '');
       const city = TAIWAN_SEVEN_CITIES.find((c) => c.id === cid);
@@ -1394,10 +1830,18 @@ export class GameEngine {
       p.x = city.spawnX;
       p.y = 0;
       p.z = city.spawnZ;
-      this.cameraCtrl.snapTo({ x: p.x, y: p.y, z: p.z, yaw: p.yaw, mode: 'onFoot' });
-      this.audio.playChime(740, 0.22);
-      this.hud.showToast(`高鐵直達【${city.nameZh}】實景街區（扣 NT$250）`, 3.5);
-      this.persistSave();
+      void this.preloadAreaWithLoadingScreen(
+        p.x,
+        p.z,
+        p.regionId,
+        `正在載入【${city.nameZh}】實景建築…`,
+        220
+      ).then(() => {
+        this.cameraCtrl.snapTo({ x: p.x, y: p.y, z: p.z, yaw: p.yaw, mode: 'onFoot' });
+        this.audio.playChime(740, 0.22);
+        this.hud.showToast(`高鐵直達【${city.nameZh}】實景街區（扣 NT$250）`, 3.5);
+        this.persistSave();
+      });
       return;
     }
 
@@ -1416,10 +1860,18 @@ export class GameEngine {
     if (this.wanted.getStars() <= 2) {
       this.wanted.clearAll(false);
     }
-    this.cameraCtrl.snapTo({ x: p.x, y: p.y, z: p.z, yaw: p.yaw, mode: 'onFoot' });
-    this.audio.playChime(700, 0.22);
-    this.hud.showToast(`已乘港鐵抵達【${st.nameZh}站】（扣 HK$${st.fareHKD}）`, 3.5);
-    this.persistSave();
+    void this.preloadAreaWithLoadingScreen(
+      p.x,
+      p.z,
+      p.regionId,
+      `正在前往港鐵【${st.nameZh}站】實景街區…`,
+      220
+    ).then(() => {
+      this.cameraCtrl.snapTo({ x: p.x, y: p.y, z: p.z, yaw: p.yaw, mode: 'onFoot' });
+      this.audio.playChime(700, 0.22);
+      this.hud.showToast(`已乘港鐵抵達【${st.nameZh}站】（扣 HK$${st.fareHKD}）`, 3.5);
+      this.persistSave();
+    });
   }
 
   private escapeViaMTRTunnel(): void {
@@ -1437,40 +1889,67 @@ export class GameEngine {
 
     const p = this.protagonists.getActive();
     if (runtime.spec.protagonist !== 'any' && p.id !== runtime.spec.protagonist) {
-      this.handleSwitchProtagonist(runtime.spec.protagonist);
+      this.handleSwitchProtagonist(runtime.spec.protagonist, true);
     }
 
     const activeP = this.protagonists.getActive();
+    const finishMissionSetup = () => {
+      if (teleportToStart) {
+        this.cameraCtrl.snapTo({
+          x: activeP.x,
+          y: activeP.y,
+          z: activeP.z,
+          yaw: activeP.yaw,
+          mode: 'onFoot',
+        });
+      }
+
+      if (missionId === 's1_berth8_prologue') {
+        this.combat.spawnHostiles([
+          { id: 'b8_1', nameZh: '軍規伏擊槍手甲', x: -3366, y: 0, z: -6840, hp: 75 },
+          { id: 'b8_2', nameZh: '軍規伏擊槍手乙', x: -3354, y: 0, z: -6836, hp: 75 },
+          { id: 'b8_3', nameZh: '東星頭目護衛', x: -3348, y: 0, z: -6844, hp: 90 },
+        ]);
+        this.hud.showToast('【S1 序章】葵涌第 8 泊位爆發伏擊！清場後即跳上旁邊「夜狼 R34」衝過紅隧！', 6);
+      } else if (missionId === 'tw_wentao_range') {
+        this.combat.spawnHostiles([
+          { id: 'tw_t1', nameZh: '戰術標靶 1', x: 96, y: 20, z: -452, hp: 50, isTargetDummy: true },
+          { id: 'tw_t2', nameZh: '戰術標靶 2', x: 103, y: 20, z: -456, hp: 50, isTargetDummy: true },
+          { id: 'tw_t3', nameZh: '戰術標靶 3', x: 110, y: 20, z: -460, hp: 50, isTargetDummy: true },
+          { id: 'tw_t4', nameZh: '戰術標靶 4', x: 117, y: 20, z: -456, hp: 50, isTargetDummy: true },
+          { id: 'tw_t5', nameZh: '戰術標靶 5', x: 124, y: 20, z: -452, hp: 50, isTargetDummy: true },
+        ]);
+        this.hud.showToast('陽明山靶場啟動！按 Q 開【戰術清算】用消音 USP 連爆 5 個標靶！', 5);
+      } else if (missionId === 'hk_mk_intercept') {
+        this.combat.spawnHostiles([
+          { id: 'mk_1', nameZh: '旺角收數打手甲', x: 1188, y: 0, z: -4346, hp: 70 },
+          { id: 'mk_2', nameZh: '旺角收數打手乙', x: 1196, y: 0, z: -4352, hp: 75 },
+          { id: 'mk_3', nameZh: '收數堂口頭目', x: 1192, y: 0, z: -4358, hp: 95 },
+        ]);
+        this.hud.showToast('【街頭追截】旺角道霓虹街區發現 3 名收數打手！清場即可奪回 HK$2,800！', 5.5);
+      } else {
+        this.hud.showToast(`已啟動【${runtime.spec.titleZh}】！跟隨雷達金色光標行動。`, 4.5);
+      }
+    };
+
     if (teleportToStart) {
       this.activeVehicle = null;
       activeP.x = runtime.spec.startPos.x;
       activeP.y = runtime.spec.startPos.y;
       activeP.z = runtime.spec.startPos.z;
-      this.cameraCtrl.snapTo({ x: activeP.x, y: activeP.y, z: activeP.z, yaw: activeP.yaw, mode: 'onFoot' });
-    }
-
-    if (missionId === 's1_berth8_prologue') {
-      this.combat.spawnHostiles([
-        { id: 'b8_1', nameZh: '軍規伏擊槍手甲', x: -3366, y: 0, z: -6840, hp: 75 },
-        { id: 'b8_2', nameZh: '軍規伏擊槍手乙', x: -3354, y: 0, z: -6836, hp: 75 },
-        { id: 'b8_3', nameZh: '東星頭目護衛', x: -3348, y: 0, z: -6844, hp: 90 },
-      ]);
-      this.hud.showToast('【S1 序章】葵涌第 8 泊位爆發伏擊！清場後即跳上旁邊「夜狼 R34」衝過紅隧！', 6);
-    } else if (missionId === 'tw_wentao_range') {
-      this.combat.spawnHostiles([
-        { id: 'tw_t1', nameZh: '戰術標靶 1', x: 96, y: 20, z: -452, hp: 50, isTargetDummy: true },
-        { id: 'tw_t2', nameZh: '戰術標靶 2', x: 103, y: 20, z: -456, hp: 50, isTargetDummy: true },
-        { id: 'tw_t3', nameZh: '戰術標靶 3', x: 110, y: 20, z: -460, hp: 50, isTargetDummy: true },
-        { id: 'tw_t4', nameZh: '戰術標靶 4', x: 117, y: 20, z: -456, hp: 50, isTargetDummy: true },
-        { id: 'tw_t5', nameZh: '戰術標靶 5', x: 124, y: 20, z: -452, hp: 50, isTargetDummy: true },
-      ]);
-      this.hud.showToast('陽明山靶場啟動！按 Q 開【戰術清算】用消音 USP 連爆 5 個標靶！', 5);
+      void this.preloadAreaWithLoadingScreen(
+        activeP.x,
+        activeP.z,
+        activeP.regionId,
+        `正在載入【${runtime.spec.locationZh}】實景建築…`,
+        260
+      ).then(finishMissionSetup);
     } else {
-      this.hud.showToast(`已啟動【${runtime.spec.titleZh}】！跟隨雷達金色光標行動。`, 4.5);
+      finishMissionSetup();
     }
   }
 
-  private handleSwitchProtagonist(targetId: ProtagonistId): void {
+  private handleSwitchProtagonist(targetId: ProtagonistId, skipPreloadScreen = false): void {
     if (this.interiors.isInside()) {
       const ret = this.interiors.exit();
       this.regions.setExteriorVisible(true);
@@ -1496,16 +1975,38 @@ export class GameEngine {
       this.loadRegionForProtagonist(sw.next);
     }
 
-    this.cameraCtrl.triggerSwitchZoom(
-      fromPos,
-      new THREE.Vector3(sw.next.x, sw.next.y, sw.next.z)
-    );
-    this.audio.playChime(620, 0.16);
-    this.hud.showToast(
-      `已切換至【${sw.next.nameZh}（${sw.next.titleZh}）】・專屬特技：【${sw.next.abilityNameZh}】`,
-      4
-    );
-    this.persistSave();
+    const finishSwitch = () => {
+      this.cameraCtrl.triggerSwitchZoom(
+        fromPos,
+        new THREE.Vector3(sw.next.x, sw.next.y, sw.next.z)
+      );
+      this.audio.playChime(620, 0.16);
+      this.hud.showToast(
+        `已切換至【${sw.next.nameZh}（${sw.next.titleZh}）】・專屬特技：【${sw.next.abilityNameZh}】`,
+        4
+      );
+      this.advanceTutorialIfStep(2);
+      this.persistSave();
+    };
+
+    const jumpDist = Math.hypot(sw.next.x - fromPos.x, sw.next.z - fromPos.z);
+    if (!skipPreloadScreen && (sw.regionChanged || jumpDist > 380)) {
+      const destLabel =
+        sw.next.regionId === 'taiwan'
+          ? '正在飛往台灣・台北市實景街區…'
+          : sw.next.x < -28000
+            ? '正在前往澳門半島實景街區…'
+            : '正在返回香港實景街區…';
+      void this.preloadAreaWithLoadingScreen(
+        sw.next.x,
+        sw.next.z,
+        sw.next.regionId,
+        destLabel,
+        240
+      ).then(finishSwitch);
+    } else {
+      finishSwitch();
+    }
   }
 
   private handlePlayerWasted(): void {
@@ -1565,7 +2066,48 @@ export class GameEngine {
     }
   }
 
+  private openJobsBoard(): void {
+    this.advanceTutorialIfStep(3);
+    const activeId = this.missions.getActive()?.spec.id ?? null;
+    const completedSet = new Set(this.missions.getCompletedIds());
+    const orderedIds = [
+      'hk_central_delivery',
+      'hk_harbour_sprint',
+      'hk_mk_intercept',
+      's1_berth8_prologue',
+      'mo_guia_race',
+      's3_taio_daifei',
+      'tw_wentao_range',
+    ];
+    const catalog = this.missions.getCatalog();
+    const jobs = orderedIds
+      .map((id) => catalog.find((m) => m.id === id))
+      .filter((m): m is NonNullable<typeof m> => Boolean(m))
+      .map((m) => ({
+        id: m.id,
+        code: m.code,
+        titleZh: m.titleZh,
+        locationZh: m.locationZh,
+        rewardLabel: `${m.rewardCurrency} ${m.rewardAmount.toLocaleString()}`,
+        completed: completedSet.has(m.id),
+        active: activeId === m.id,
+      }));
+
+    const reg = this.regions.getActiveRegion();
+    const photoSpots = reg.interactiveZones
+      .filter((z) => z.kind === 'photo_spot')
+      .map((z) => ({
+        id: z.id,
+        nameZh: z.nameZh,
+        district: z.district,
+        found: this.photoSpotsFound.has(z.id),
+      }));
+
+    this.hud.openJobsModal({ jobs, photoSpots });
+  }
+
   private openSettings(): void {
+    this.advanceTutorialIfStep(3);
     const activeReg = this.regions.getActiveRegion();
     this.hud.openSettingsModal({
       quality: this.saveState.quality,
@@ -1579,24 +2121,51 @@ export class GameEngine {
     });
   }
 
+  private syncProtagonistShadows(enabled: boolean): void {
+    for (const v of Object.values(this.protagVisuals)) {
+      v.root.traverse((obj) => {
+        if (!(obj instanceof THREE.Mesh)) return;
+        // Skip grounded contact shadow plane
+        if (obj.geometry instanceof THREE.PlaneGeometry && obj.userData.keepWithGLB) return;
+        obj.castShadow = enabled;
+        const mats = Array.isArray(obj.material) ? obj.material : [obj.material];
+        for (const m of mats) {
+          if (m instanceof THREE.MeshStandardMaterial) {
+            // Raise outfit & skin roughness to eliminate shiny plastic look on mobile Safari
+            m.roughness = Math.max(m.roughness, 0.78);
+            m.metalness = Math.min(m.metalness, 0.12);
+          }
+        }
+      });
+    }
+  }
+
   private setQuality(q: QualityPreset): void {
     this.saveState.quality = q;
+    const shadowsOn = q !== 'low';
+    this.renderer.shadowMap.enabled = shadowsOn;
+    this.renderer.shadowMap.needsUpdate = true;
     this.applyRendererSize();
     this.weather.setQuality(q);
+    this.vehicles.setShadowsEnabled(shadowsOn);
+    this.peds.setShadowsEnabled(shadowsOn);
+    this.syncProtagonistShadows(shadowsOn);
+    this.hud.syncMenuPills(this.weather.getWeather(), q);
     const activeReg = this.regions.getActiveRegion();
-    const rad = q === 'low' ? 1 : 2;
+    const rad = QUALITY_SETTINGS[q].chunkRadius;
     if (activeReg instanceof HKMacauRegion) {
       activeReg.setStreamQualityRadius(rad, q);
     } else if (activeReg instanceof TaiwanRegion) {
-      activeReg.setStreamQualityRadius(rad);
+      activeReg.setStreamQualityRadius(rad, q);
     }
-    this.hud.showToast(`畫質已切換至：${q.toUpperCase()}`, 2.2);
+    this.hud.showToast(`畫質已切換至：${q === 'low' ? '低（省電高幀率）' : q === 'medium' ? '中（手機流暢）' : '高（HDR 夜景）'}`, 2.4);
     this.persistSave();
   }
 
   private setWeather(w: WeatherMode): void {
     this.saveState.weather = w;
     this.weather.setWeather(w, this.saveState.quality);
+    this.hud.syncMenuPills(w, this.saveState.quality);
     const prof = this.weather.getProfile();
     this.hud.showToast(
       `天氣切換：${prof.labelZh}（抓地力 ${prof.grip}${prof.saiVanLowerDeckOnly ? '｜西灣大橋下層開放' : ''}）`,
@@ -1617,6 +2186,9 @@ export class GameEngine {
       completedMissions: this.missions.getCompletedIds(),
       activeMissionId: activeM ? activeM.spec.id : null,
       activeMissionStep: activeM ? activeM.stepIndex : 0,
+      lastLocationLabel: this.lastKnownLocationLabel,
+      photoSpotsFound: Array.from(this.photoSpotsFound),
+      tutorialCompleted: Boolean(this.saveState.tutorialCompleted),
     };
     SaveSystem.save(this.saveState);
   }

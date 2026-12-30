@@ -137,6 +137,11 @@ export class MinimapRenderer {
       } else if (z.kind === 'm_burger' || z.kind === 'chungking' || z.kind === 'apliu_tech') {
         ctx.fillStyle = '#ffa726';
         ctx.fillRect(zx - 3, zy - 3, 6, 6);
+      } else if (z.kind === 'photo_spot') {
+        ctx.fillStyle = '#ff52b8';
+        ctx.beginPath();
+        ctx.arc(zx, zy, 3.8, 0, Math.PI * 2);
+        ctx.fill();
       }
     }
 

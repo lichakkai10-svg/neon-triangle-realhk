@@ -56,7 +56,8 @@ export type ZoneKind =
   | 'restricted_compound'
   | 'interior_office'
   | 'border_gate'
-  | 'taiwan_range';
+  | 'taiwan_range'
+  | 'photo_spot';
 
 export interface Vec3Like {
   x: number;
@@ -192,6 +193,9 @@ export interface SaveData {
   fightClubWins: number;
   touchEnabledOverride: boolean | null;
   hk3dTilesMode?: 'photomesh' | 'buildings' | 'off';
+  lastLocationLabel?: string;
+  photoSpotsFound?: string[];
+  tutorialCompleted?: boolean;
 }
 
 export type StatusBannerKind = 'wasted' | 'busted' | 'passed' | 'failed';
